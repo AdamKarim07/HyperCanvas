@@ -35,7 +35,7 @@ public final class CanvasProvider extends ContentProvider {
     }
     static void grantBridgeVisibility(Context context) {
         // A URI grant makes the extension visible to Spotify without changing its manifest.
-        for (String target : new String[]{"com.spotify.music", "com.android.systemui"}) {
+        for (String target : new String[]{"com.spotify.music", "com.mochy.mochymusic", "com.android.systemui"}) {
             try { context.grantUriPermission(target, URI, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
             catch (RuntimeException e) { android.util.Log.w("MCCanvas", "Bridge visibility grant failed", e); }
         }
@@ -63,7 +63,7 @@ public final class CanvasProvider extends ContentProvider {
     }
     @Override public synchronized Bundle call(String method, String arg, Bundle data) {
         boolean own = Binder.getCallingUid() == android.os.Process.myUid();
-        boolean host = host(), spotify = caller("com.spotify.music"), system = caller("com.android.systemui");
+        boolean host = host(), spotify = caller("com.spotify.music") || caller("com.mochy.mochymusic"), system = caller("com.android.systemui");
         if (!own && !host && !spotify && !system) throw new SecurityException("Untrusted Canvas bridge caller");
         Bundle out = new Bundle();
         if ("schema".equals(method)) {

@@ -30,7 +30,7 @@ final class ScopeRequester {
         if (current == null) { status = "enable-module"; return; }
         if (pending && SystemClock.elapsedRealtime() - requestedAt < 60000L) return;
         try {
-            List<String> missing = new ArrayList<>(Arrays.asList("com.spotify.music", "com.android.systemui"));
+            List<String> missing = new ArrayList<>(Arrays.asList("com.mochy.mochymusic", "com.android.systemui"));
             missing.removeAll(current.getScope());
             if (missing.isEmpty()) { pending = false; status = "ready"; return; }
             pending = true; requestedAt = SystemClock.elapsedRealtime(); status = "awaiting-approval";
@@ -44,7 +44,7 @@ final class ScopeRequester {
     static boolean granted() {
         XposedService current = service;
         if (current == null) return false;
-        try { return current.getScope().containsAll(Arrays.asList("com.spotify.music", "com.android.systemui")); }
+        try { List<String> s = current.getScope(); return s.contains("com.android.systemui") && (s.contains("com.mochy.mochymusic") || s.contains("com.spotify.music")); }
         catch (Throwable ignored) { return false; }
     }
     static boolean systemLoaded() {

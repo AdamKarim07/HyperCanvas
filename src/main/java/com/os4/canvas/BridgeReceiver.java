@@ -11,7 +11,7 @@ public final class BridgeReceiver extends BroadcastReceiver {
         String[] packages = context.getPackageManager().getPackagesForUid(getSentFromUid());
         if (packages == null) return;
         for (String name : packages) {
-            if ("com.spotify.music".equals(name) || "com.android.systemui".equals(name)) {
+            if ("com.spotify.music".equals(name) || "com.mochy.mochymusic".equals(name) || "com.android.systemui".equals(name)) {
                 CanvasProvider.grantBridgeVisibility(context);
                 return;
             }

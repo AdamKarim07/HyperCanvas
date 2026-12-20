@@ -162,10 +162,15 @@ final class CanvasBackground {
                     MediaSessionManager sessions = context.getSystemService(MediaSessionManager.class);
                     MediaController selected = null;
                     for (MediaController item : sessions.getActiveSessions(null)) {
+                        String itemPkg = item.getPackageName();
+                        if (!"com.spotify.music".equals(itemPkg) && !"com.mochy.mochymusic".equals(itemPkg)) continue;
                         PlaybackState state = item.getPlaybackState();
-                        if ("com.spotify.music".equals(item.getPackageName()) && state != null
-                                && CanvasPolicy.acceptPlaybackState(state.getState(), firstFrame && watched != null
-                                    && watched.getSessionToken().equals(item.getSessionToken()))) { selected = item; break; }
+                        if (state == null || !CanvasPolicy.acceptPlaybackState(state.getState(), firstFrame && watched != null
+                                && watched.getSessionToken().equals(item.getSessionToken()))) continue;
+                        if (selected == null || state.getState() == PlaybackState.STATE_PLAYING) {
+                            selected = item;
+                            if (state.getState() == PlaybackState.STATE_PLAYING) break;
+                        }
                     }
                     wantedPlaying = selected != null && selected.getPlaybackState() != null
                             && selected.getPlaybackState().getState() == PlaybackState.STATE_PLAYING;
@@ -175,7 +180,9 @@ final class CanvasBackground {
                         else if ((!wantedPlaying || !presentationVisible || bouncerVisible || frozenInAod) && player.isPlaying()) player.pause();
                     }
                     MediaMetadata metadata = selected == null ? null : selected.getMetadata();
-                    String identity = identity(metadata);
+                    String selectedPkg = selected == null ? "" : selected.getPackageName();
+                    String identity = "com.mochy.mochymusic".equals(selectedPkg)
+                            ? CanvasPolicy.mochyTrack(metadata) : identity(metadata);
                     // A seek can briefly omit metadata without changing the playing track.
                     final String track = identity.isEmpty() && selected != null && firstFrame
                             ? currentTrack : identity;
@@ -190,11 +197,18 @@ final class CanvasBackground {
                     Bundle neighbors = new Bundle();
                     if (selected != null && !track.isEmpty()) {
                         java.util.List<MediaSession.QueueItem> queue = selected.getQueue();
+                        boolean isMochy = "com.mochy.mochymusic".equals(selectedPkg);
                         if (queue != null) for (int index = 0; index < queue.size(); index++) {
-                            String id = CanvasPolicy.track(queue.get(index).getDescription().getMediaId());
+                            String id = isMochy
+                                    ? CanvasPolicy.mochyQueueTrack(queue.get(index).getDescription())
+                                    : CanvasPolicy.track(queue.get(index).getDescription().getMediaId());
                             if (track.equals(id)) {
-                                if (index > 0) neighbors.putString("previous", queue.get(index - 1).getDescription().getMediaId());
-                                if (index + 1 < queue.size()) neighbors.putString("next", queue.get(index + 1).getDescription().getMediaId());
+                                if (index > 0) neighbors.putString("previous", isMochy
+                                        ? CanvasPolicy.mochyQueueTrack(queue.get(index - 1).getDescription())
+                                        : queue.get(index - 1).getDescription().getMediaId());
+                                if (index + 1 < queue.size()) neighbors.putString("next", isMochy
+                                        ? CanvasPolicy.mochyQueueTrack(queue.get(index + 1).getDescription())
+                                        : queue.get(index + 1).getDescription().getMediaId());
                                 break;
                             }
                         }
