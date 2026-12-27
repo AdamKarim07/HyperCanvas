@@ -6,37 +6,31 @@ import android.app.Application;
 import android.content.Context;
 import android.os.*;
 import android.util.Log;
-import org.json.JSONArray;
-import org.json.JSONObject;
 import java.io.File;
 import java.lang.reflect.*;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicLong;
 import io.github.libxposed.api.XposedModule;
 
-/** Player extraction (Spotify & Mochy Music) and SystemUI rendering are isolated from the host module's hooks. */
+/** Player extraction (Spotify auth/Canvas + Mochy Music metadata & leak blocker) and SystemUI rendering. */
 public final class CanvasModule extends XposedModule {
+    private static final long MOCHY_FETCH_DELAY_MS = 4000L;
+
     private Context context;
     private volatile boolean suspended;
     private String processPackage;
-    private int metadataSamples, bridgeRetries;
-    private String playingTrack = "", previousTrack = "";
-    private volatile String playingTitle = "", playingArtist = "", playingAlbum = "";
-    private volatile long playingDurationMs = 0L, playingChangedAt = 0L;
+    private int metadataSamples, bridgeRetries, strippedSamples;
+    private static volatile Method mapCopyFactory;
+    private static volatile boolean mapCopySearched;
+    private volatile String playingTrack = "", previousTrack = "";
     private final LinkedHashMap<String, String> candidates = new LinkedHashMap<>();
-    private final LinkedHashMap<String, String> mochyByMeta = new LinkedHashMap<>();
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "MCCanvasBridge"));
     private final LinkedHashMap<String, String> sent = new LinkedHashMap<>();
-    private final CopyOnWriteArrayList<Object> canvasBridges = new CopyOnWriteArrayList<>();
-    private final Set<Class<?>> hookedBridgeClasses = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private final AtomicLong bridgeCallSeq = new AtomicLong(900000L);
-    private final Set<String> activeBridgeLookups = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private long mochyCacheStamp = -1L, mochyCacheLen = -1L;
-    private final Map<String, String> mochyDiskExact = new HashMap<>();
-    private final Map<String, String> mochyDiskTitle = new HashMap<>();
+    private volatile ScheduledFuture<?> pendingMochyFetch;
+    private final Set<Method> hookedAuthMethods = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private volatile String lastSentAccessToken = "", lastSentClientToken = "";
+    private volatile String bufferedAccessToken = "", bufferedClientToken = "";
+    private volatile boolean loggedCronetEngine, loggedCronetBuilder, loggedOauthHit, loggedEsHit;
 
     @Override public void onPackageLoaded(PackageLoadedParam param) {
         String pkg = param.getPackageName();
@@ -115,6 +109,7 @@ public final class CanvasModule extends XposedModule {
             }
         } catch (Throwable t) { trace("Extension hooks unavailable: " + t); }
     }
+
     private synchronized void initialize(Application app, String pkg) {
         if (context != null) return;
         context = app;
@@ -134,15 +129,18 @@ public final class CanvasModule extends XposedModule {
                 data.putLong("loadedVersion", BuildConfig.VERSION_CODE);
                 Bundle response = context.getContentResolver().call(CanvasProvider.URI, "heartbeat", null, data);
                 trace("Heartbeat: " + (response == null ? "null" : "received"));
-            }
-            catch (Throwable t) { trace("Bridge is unavailable: " + t); }
+            } catch (Throwable t) { trace("Bridge is unavailable: " + t); }
         }, 500, TimeUnit.MILLISECONDS);
+        if (pkg.equals("com.spotify.music")) {
+            worker.schedule(() -> flushBufferedAuth(0), 900, TimeUnit.MILLISECONDS);
+        }
         if (suspended) {
             trace("Suspended by host background policy");
             return;
         }
         if (pkg.equals("com.android.systemui")) new Handler(Looper.getMainLooper()).post(() -> CanvasBackground.start(context));
     }
+
     private void requestBridge() {
         if (context == null) return;
         android.content.Intent intent = new android.content.Intent("com.os4.canvas.REQUEST_BRIDGE")
@@ -151,8 +149,10 @@ public final class CanvasModule extends XposedModule {
         options.setShareIdentityEnabled(true);
         context.sendBroadcast(intent, null, options.toBundle());
     }
+
     static volatile CanvasModule loaded;
     static void note(String message) { CanvasModule m = loaded; if (m != null) m.trace(message); }
+
     private synchronized void trace(String message) {
         log(Log.INFO, "MCCanvas", message);
         try {
@@ -166,6 +166,8 @@ public final class CanvasModule extends XposedModule {
     }
 
     private void mochy(ClassLoader loader) throws Exception {
+        blockMochyCanvasLeaks(loader);
+
         hook(android.media.session.MediaSession.class.getDeclaredMethod("setMetadata", android.media.MediaMetadata.class)).intercept(chain -> {
             Object result = chain.proceed();
             if (suspended) return result;
@@ -176,298 +178,94 @@ public final class CanvasModule extends XposedModule {
                 String rawArtist = metadata.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST);
                 String rawAlbum = metadata.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM);
                 long durationMs = metadata.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION);
-                worker.execute(() -> onMochyTrack(loader, track, rawTitle, rawArtist, rawAlbum, durationMs));
+                worker.execute(() -> onMochyTrack(track, rawTitle, rawArtist, rawAlbum, durationMs));
             }
             return result;
         });
+        trace("Mochy direct-Spotify hook installed");
+    }
 
+    private void blockMochyCanvasLeaks(ClassLoader loader) {
         try {
-            Class<?> artworkClass = Class.forName("com.mochyy.mochymusic.module.catalog.CanvasArtwork", false, loader);
-            for (Constructor<?> ctor : artworkClass.getDeclaredConstructors()) {
-                hook(ctor).intercept(chain -> {
-                    Object result = chain.proceed();
-                    if (suspended) return result;
-                    Object self = chain.getThisObject();
-                    if (self != null) {
-                        String url = readStringProp(self, "getPreferredAnimationUrl", null);
-                        if (url == null || url.isEmpty()) url = readStringProp(self, "getAnimated", "animated");
-                        if (url == null || url.isEmpty()) url = readStringProp(self, "getVideoUrl", "videoUrl");
-                        if (url != null && CanvasPolicy.video(url)) {
-                            String name = readStringProp(self, "getName", "name");
-                            String artist = readStringProp(self, "getArtist", "artist");
-                            final String fUrl = url, fName = name, fArtist = artist;
-                            worker.execute(() -> onMochyArtwork(fName, fArtist, fUrl));
-                        }
-                    }
-                    return result;
-                });
+            Class<?> backend = Class.forName("com.mochyy.mochymusic.backend.CanvasBackend", false, loader);
+            Method setProviders = backend.getDeclaredMethod("setProviders", java.util.List.class);
+            hook(setProviders).intercept(chain -> {
+                Object[] args = chain.getArgs().toArray();
+                args[0] = Collections.emptyList();
+                return chain.proceed(args);
+            });
+            trace("Blocked Mochy CanvasBackend.setProviders");
+        } catch (Throwable t) {
+            trace("CanvasBackend block skipped: " + t.getClass().getSimpleName());
+        }
+        try {
+            Class<?> utils = Class.forName("com.mochyy.mochymusic.ui.player.CanvasArtworkUtilsKt", false, loader);
+            for (Method m : utils.getDeclaredMethods()) {
+                if (m.getName().startsWith("canvasSources") && m.getParameterCount() == 1) {
+                    hook(m).intercept(chain -> Collections.emptyList());
+                    trace("Blocked Mochy " + m.getName());
+                }
             }
-            trace("Mochy CanvasArtwork hook installed");
         } catch (Throwable t) {
-            trace("Mochy CanvasArtwork hook unavailable: " + t.getClass().getSimpleName());
-        }
-
-        try {
-            Method findClass = dalvik.system.BaseDexClassLoader.class.getDeclaredMethod("findClass", String.class);
-            hook(findClass).intercept(chain -> {
-                Object res = chain.proceed();
-                Object name = chain.getArg(0);
-                if ("com.mochyy.mochymusic.module.bridge.ModuleSide".equals(name) && res instanceof Class<?>) {
-                    hookModuleBridgeClass((Class<?>) res);
-                }
-                return res;
-            });
-            trace("Mochy ModuleSide watcher installed");
-        } catch (Throwable t) {
-            trace("Mochy ModuleSide watcher unavailable: " + t.getClass().getSimpleName());
-        }
-        trace("Mochy Canvas hook installed");
-    }
-
-    private void hookModuleBridgeClass(Class<?> bridgeClass) {
-        if (!hookedBridgeClasses.add(bridgeClass)) return;
-        try {
-            Method open = bridgeClass.getDeclaredMethod("open", String.class);
-            hook(open).intercept(chain -> {
-                Object res = chain.proceed();
-                if (res instanceof String && ((String) res).contains("\"isCanvas\":true")) {
-                    Object inst = chain.getThisObject();
-                    if (inst != null && !canvasBridges.contains(inst)) {
-                        canvasBridges.add(inst);
-                        trace("Captured Mochy Canvas ModuleBridge");
-                    }
-                }
-                return res;
-            });
-        } catch (Throwable t) {
-            trace("ModuleBridge open hook failed: " + t.getClass().getSimpleName());
+            trace("CanvasArtworkUtils block skipped: " + t.getClass().getSimpleName());
         }
     }
 
-    private void onMochyTrack(ClassLoader loader, String track, String rawTitle, String rawArtist, String rawAlbum, long durationMs) {
-        if (!track.equals(playingTrack)) {
+    private void onMochyTrack(String track, String rawTitle, String rawArtist, String rawAlbum, long durationMs) {
+        boolean changed = !track.equals(playingTrack);
+        if (changed) {
             previousTrack = playingTrack;
             playingTrack = track;
-            sent.clear();
-            playingChangedAt = SystemClock.uptimeMillis();
+            ScheduledFuture<?> prev = pendingMochyFetch;
+            if (prev != null) prev.cancel(false);
         }
-        playingTitle = rawTitle == null ? "" : rawTitle;
-        playingArtist = rawArtist == null ? "" : rawArtist;
-        playingAlbum = rawAlbum == null ? "" : rawAlbum;
-        playingDurationMs = durationMs;
         if (context == null) return;
         try {
             Bundle neighbors = new Bundle();
             neighbors.putString("previous", previousTrack);
             context.getContentResolver().call(CanvasProvider.URI, "window", track, neighbors);
-        } catch (Throwable t) { trace("Playback window unavailable: " + t); }
-
-        String url = candidates.get(track);
-        if (url == null) url = matchMochyMemory(playingTitle, playingArtist);
-        if (url == null) url = lookupMochyDiskCache(playingTitle, playingArtist);
-        if (url != null) {
-            publish(track, url);
-            return;
+        } catch (Throwable t) {
+            trace("Playback window unavailable: " + t.getClass().getSimpleName());
+            requestBridge();
         }
-        queryMochyBridges(loader, track, playingTitle, playingArtist, playingAlbum, durationMs);
-        worker.schedule(() -> retryMochyDiskCache(track, playingTitle, playingArtist), 1500, TimeUnit.MILLISECONDS);
-        worker.schedule(() -> retryMochyDiskCache(track, playingTitle, playingArtist), 3500, TimeUnit.MILLISECONDS);
-    }
 
-    private void retryMochyDiskCache(String track, String title, String artist) {
-        if (suspended || !track.equals(playingTrack) || sent.containsKey(track)) return;
-        String url = candidates.get(track);
-        if (url == null) url = matchMochyMemory(title, artist);
-        if (url == null) url = lookupMochyDiskCache(title, artist);
-        if (url != null) publish(track, url);
-    }
+        if (!changed) return;
 
-    private void onMochyArtwork(String name, String artist, String url) {
-        String nt = CanvasPolicy.normalizeTitle(name);
-        String na = CanvasPolicy.normalizeArtist(artist);
-        if (!nt.isEmpty()) {
-            if (!na.isEmpty()) {
-                mochyByMeta.put(nt + "|" + na, url);
-                while (mochyByMeta.size() > 128) mochyByMeta.remove(mochyByMeta.keySet().iterator().next());
-            }
-            if (matchesPlaying(nt, na) && !playingTrack.isEmpty()) {
-                if (metadataSamples++ < 12) trace("Mochy CanvasArtwork matched " + playingTitle);
-                publish(playingTrack, url);
-            }
-        } else if (!playingTrack.isEmpty() && !sent.containsKey(playingTrack)
-                && SystemClock.uptimeMillis() - playingChangedAt < 8000L) {
-            publish(playingTrack, url);
-        }
-    }
-
-    private boolean matchesPlaying(String normName, String normArtist) {
-        String pt = CanvasPolicy.normalizeTitle(playingTitle);
-        String pa = CanvasPolicy.normalizeArtist(playingArtist);
-        if (pt.isEmpty() || normName.isEmpty()) return false;
-        boolean titleOk = pt.equals(normName)
-                || (pt.length() >= 4 && normName.length() >= 4 && (pt.contains(normName) || normName.contains(pt)));
-        if (!titleOk) return false;
-        if (pa.isEmpty() || normArtist.isEmpty()) return true;
-        return pa.equals(normArtist) || pa.contains(normArtist) || normArtist.contains(pa);
-    }
-
-    private String matchMochyMemory(String title, String artist) {
-        String nt = CanvasPolicy.normalizeTitle(title);
-        String na = CanvasPolicy.normalizeArtist(artist);
-        if (nt.isEmpty()) return null;
-        if (!na.isEmpty()) {
-            String exact = mochyByMeta.get(nt + "|" + na);
-            if (exact != null) return exact;
-        }
-        return null;
-    }
-
-    private String lookupMochyDiskCache(String title, String artist) {
-        if (context == null) return null;
-        String nt = CanvasPolicy.normalizeTitle(title);
-        String na = CanvasPolicy.normalizeArtist(artist);
-        if (nt.isEmpty()) return null;
         try {
-            File file = new File(context.getCacheDir(), "canvas_lookups.json");
-            if (!file.isFile()) return null;
-            long lm = file.lastModified(), len = file.length();
-            if (lm != mochyCacheStamp || len != mochyCacheLen) {
-                String raw = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-                JSONObject root = new JSONObject(raw);
-                mochyDiskExact.clear();
-                mochyDiskTitle.clear();
-                Map<String, Long> exactAt = new HashMap<>();
-                Map<String, Long> titleAt = new HashMap<>();
-                Iterator<String> it = root.keys();
-                while (it.hasNext()) {
-                    String key = it.next();
-                    JSONObject entry = root.optJSONObject(key);
-                    if (entry == null) continue;
-                    JSONObject art = entry.optJSONObject("artwork");
-                    if (art == null) continue;
-                    String url = art.optString("animated", "");
-                    if (url.isEmpty()) url = art.optString("videoUrl", "");
-                    if (!CanvasPolicy.video(url)) continue;
-                    long at = entry.optLong("at", 0L);
-                    String[] parts = key.split("\\|", -1);
-                    if (parts.length >= 4) {
-                        String kt = CanvasPolicy.normalizeTitle(parts[2]);
-                        String ka = CanvasPolicy.normalizeArtist(parts[3]);
-                        putIfNewer(mochyDiskExact, exactAt, kt + "|" + ka, url, at);
-                        if (!kt.isEmpty()) putIfNewer(mochyDiskTitle, titleAt, kt, url, at);
-                    }
-                    String atTitle = CanvasPolicy.normalizeTitle(art.optString("name", ""));
-                    String atArtist = CanvasPolicy.normalizeArtist(art.optString("artist", ""));
-                    if (!atTitle.isEmpty()) {
-                        if (!atArtist.isEmpty()) putIfNewer(mochyDiskExact, exactAt, atTitle + "|" + atArtist, url, at);
-                        putIfNewer(mochyDiskTitle, titleAt, atTitle, url, at);
-                    }
-                }
-                mochyCacheStamp = lm;
-                mochyCacheLen = len;
-            }
-            if (!na.isEmpty()) {
-                String exact = mochyDiskExact.get(nt + "|" + na);
-                if (exact != null) return exact;
-                for (Map.Entry<String, String> e : mochyDiskExact.entrySet()) {
-                    String k = e.getKey();
-                    int sep = k.indexOf('|');
-                    if (sep <= 0) continue;
-                    String kt = k.substring(0, sep), ka = k.substring(sep + 1);
-                    if (kt.equals(nt) && (ka.contains(na) || na.contains(ka))) return e.getValue();
-                }
-            } else {
-                return mochyDiskTitle.get(nt);
+            Bundle check = context.getContentResolver().call(CanvasProvider.URI, "checkMochy", track, null);
+            String state = check == null ? "need" : check.getString("state", "need");
+            if (!"need".equals(state)) {
+                trace("Mochy local hit (" + state + ") for " + (rawTitle == null ? "" : rawTitle));
+                return;
             }
         } catch (Throwable t) {
-            trace("Mochy cache read failed: " + t.getClass().getSimpleName());
+            requestBridge();
         }
-        return null;
-    }
 
-    private static void putIfNewer(Map<String, String> urls, Map<String, Long> times, String key, String url, long at) {
-        Long prev = times.get(key);
-        if (prev == null || at >= prev) {
-            times.put(key, at);
-            urls.put(key, url);
-        }
-    }
-
-    private void queryMochyBridges(ClassLoader loader, String track, String rawTitle, String rawArtist, String rawAlbum, long durationMs) {
-        if (canvasBridges.isEmpty() || !activeBridgeLookups.add(track)) return;
-        String cleanTitle = CanvasPolicy.normalizeTitle(rawTitle);
-        String cleanArtist = CanvasPolicy.normalizeArtist(rawArtist);
-        if (cleanTitle.length() < 2 || cleanArtist.length() < 2) {
-            activeBridgeLookups.remove(track);
-            return;
-        }
-        try {
-            Class<?> replyIface = Class.forName("com.mochyy.mochymusic.module.bridge.shared.BridgeReply", false, loader);
-            JSONObject trackObj = new JSONObject();
-            trackObj.put("title", rawTitle);
-            JSONArray artists = new JSONArray();
-            artists.put(rawArtist);
-            trackObj.put("artists", artists);
-            if (rawAlbum != null && !rawAlbum.isEmpty()) trackObj.put("album", rawAlbum);
-            if (durationMs > 0L) trackObj.put("durationMs", durationMs);
-            JSONObject args = new JSONObject();
-            args.put("track", trackObj);
-            args.put("preferredOrder", new JSONArray(Arrays.asList("apple_music", "tidal", "spotify")));
-            args.put("allowSpotify", true);
-            args.put("storefront", "us");
-            String argsJson = args.toString();
-
-            for (Object bridge : canvasBridges) {
-                Method start = bridge.getClass().getMethod("start", long.class, String.class, String.class, byte[].class, replyIface);
-                Object proxy = Proxy.newProxyInstance(loader, new Class<?>[]{replyIface}, (p, method, mArgs) -> {
-                    String mName = method.getName();
-                    if ("done".equals(mName) && mArgs != null && mArgs.length == 1 && mArgs[0] instanceof String) {
-                        String body = (String) mArgs[0];
-                        worker.execute(() -> {
-                            activeBridgeLookups.remove(track);
-                            try {
-                                JSONObject obj = new JSONObject(body);
-                                String url = obj.optString("animated", "");
-                                if (url.isEmpty()) url = obj.optString("videoUrl", "");
-                                if (CanvasPolicy.video(url)) {
-                                    trace("Mochy background Canvas resolved for " + rawTitle);
-                                    publish(track, url);
-                                }
-                            } catch (Throwable ignored) { }
-                        });
-                    } else if ("failed".equals(mName)) {
-                        activeBridgeLookups.remove(track);
-                    }
-                    return null;
-                });
-                start.invoke(bridge, bridgeCallSeq.incrementAndGet(), "canvasForTrack", argsJson, null, proxy);
+        final String fTitle = rawTitle == null ? "" : rawTitle;
+        final String fArtist = rawArtist == null ? "" : rawArtist;
+        final String fAlbum = rawAlbum == null ? "" : rawAlbum;
+        pendingMochyFetch = worker.schedule(() -> {
+            if (suspended || !track.equals(playingTrack) || context == null) return;
+            try {
+                Bundle data = new Bundle();
+                data.putString("track", track);
+                data.putString("title", fTitle);
+                data.putString("artist", fArtist);
+                data.putString("album", fAlbum);
+                data.putLong("durationMs", durationMs);
+                context.getContentResolver().call(CanvasProvider.URI, "resolveMochy", track, data);
+                trace("Requested Spotify Canvas after 4s for " + fTitle);
+            } catch (Throwable t) {
+                trace("resolveMochy failed: " + t.getClass().getSimpleName());
+                requestBridge();
             }
-            worker.schedule(() -> activeBridgeLookups.remove(track), 15, TimeUnit.SECONDS);
-        } catch (Throwable t) {
-            activeBridgeLookups.remove(track);
-            trace("Mochy background bridge call failed: " + t.getClass().getSimpleName());
-        }
-    }
-
-    private static String readStringProp(Object obj, String getter, String fieldName) {
-        if (getter != null) {
-            try {
-                Object val = obj.getClass().getMethod(getter).invoke(obj);
-                if (val instanceof String) return (String) val;
-            } catch (Throwable ignored) { }
-        }
-        if (fieldName != null) {
-            try {
-                Field f = obj.getClass().getDeclaredField(fieldName);
-                f.setAccessible(true);
-                Object val = f.get(obj);
-                if (val instanceof String) return (String) val;
-            } catch (Throwable ignored) { }
-        }
-        return null;
+        }, MOCHY_FETCH_DELAY_MS, TimeUnit.MILLISECONDS);
     }
 
     private void spotify(ClassLoader loader) throws Exception {
+        hookSpotifyAuth(loader);
+
         hook(android.media.session.MediaSession.class.getDeclaredMethod("setMetadata", android.media.MediaMetadata.class)).intercept(chain -> {
             Object result = chain.proceed();
             if (suspended) return result;
@@ -492,10 +290,12 @@ public final class CanvasModule extends XposedModule {
         Class<?> trackModel = Class.forName("com.spotify.player.model.AutoValue_ContextTrack", false, loader);
         for (Constructor<?> constructor : trackModel.getDeclaredConstructors()) {
             if (constructor.getParameterCount() < 4) continue;
+            final int paramCount = constructor.getParameterCount();
+            final Class<?> metaType = constructor.getParameterTypes()[2];
             hook(constructor).intercept(chain -> {
-                Object result = chain.proceed();
-                if (suspended) return result;
+                if (suspended) return chain.proceed();
                 Object rawTrack = chain.getArg(0), metadata = chain.getArg(2);
+                Object stripped = null;
                 if (rawTrack instanceof String && metadata instanceof java.util.Map) {
                     String track = CanvasPolicy.track((String) rawTrack);
                     Object rawUrl = ((java.util.Map<?, ?>) metadata).get("canvas.url");
@@ -504,8 +304,15 @@ public final class CanvasModule extends XposedModule {
                         if (context != null) worker.execute(() -> publish(track, url));
                         if (metadataSamples++ < 8) trace("Native track Canvas received for " + track);
                     }
+                    stripped = stripSpotifyCanvasMetadata(metaType, metadata);
                 }
-                return result;
+                if (stripped != null) {
+                    Object[] args = new Object[paramCount];
+                    for (int i = 0; i < paramCount; i++) args[i] = i == 2 ? stripped : chain.getArg(i);
+                    if (strippedSamples++ < 4) trace("Blocked in-app Canvas metadata for Spotify UI");
+                    return chain.proceed(args);
+                }
+                return chain.proceed();
             });
         }
         Class<?> canvas = Class.forName("com.spotify.extendedmetadata.extensions.canvasimpl.proto.EntityCanvazResponse$Canvaz", false, loader);
@@ -518,12 +325,10 @@ public final class CanvasModule extends XposedModule {
                 Object owner = chain.getThisObject();
                 String track = CanvasPolicy.track((String) entity.get(owner));
                 int kind = type.getInt(owner);
-                if (metadataSamples++ < 8) trace("Canvas getter: kind=" + kind + ", track=" + track
-                        + ", validVideo=" + (result instanceof String && CanvasPolicy.video((String) result))
-                        + ", context=" + (context != null));
                 if (context != null && kind >= 1 && kind <= 3 && !track.isEmpty() && result instanceof String && CanvasPolicy.video((String) result)) {
                     String url = (String) result;
                     worker.execute(() -> publish(track, url));
+                    return "";
                 }
             } catch (Throwable t) { Log.w("MCCanvas", "Canvas metadata could not be read", t); }
             return result;
@@ -539,7 +344,6 @@ public final class CanvasModule extends XposedModule {
                     if (rawTrack instanceof String && rawUrl instanceof String) {
                         String track = CanvasPolicy.track((String) rawTrack), url = (String) rawUrl;
                         if (context != null && !track.isEmpty() && CanvasPolicy.video(url)) {
-                            trace("Canvas model received for " + track);
                             worker.execute(() -> publish(track, url));
                         }
                     }
@@ -549,7 +353,244 @@ public final class CanvasModule extends XposedModule {
             Class<?> parser = Class.forName("p.b63", false, loader);
             deoptimize(parser.getDeclaredMethod("a", byte[].class));
         } catch (Throwable t) { trace("Spotify cached-model adapter unavailable: " + t.getClass().getSimpleName()); }
-        trace("Spotify Canvas hook installed");
+        trace("Spotify Canvas + Auth hooks installed");
+    }
+
+    private static Object stripSpotifyCanvasMetadata(Class<?> paramType, Object metadata) {
+        if (!(metadata instanceof Map)) return null;
+        Map<?, ?> src = (Map<?, ?>) metadata;
+        if (!src.containsKey("canvas.url")) return null;
+        LinkedHashMap<Object, Object> filtered = new LinkedHashMap<>(src.size());
+        for (Map.Entry<?, ?> e : src.entrySet()) {
+            if ("canvas.url".equals(e.getKey())) continue;
+            filtered.put(e.getKey(), e.getValue());
+        }
+        if (paramType.isInstance(filtered)) return filtered;
+        if (!mapCopySearched) {
+            mapCopySearched = true;
+            for (Method m : paramType.getDeclaredMethods()) {
+                if (Modifier.isStatic(m.getModifiers())
+                        && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0] == Map.class
+                        && paramType.isAssignableFrom(m.getReturnType())) {
+                    m.setAccessible(true);
+                    mapCopyFactory = m;
+                    break;
+                }
+            }
+        }
+        Method factory = mapCopyFactory;
+        if (factory == null) return null;
+        try {
+            return factory.invoke(null, filtered);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void hookSpotifyAuth(ClassLoader loader) {
+        // 1. Cronet (both standard and experimental builders) for Bearer + client-token headers.
+        for (String clsName : new String[]{
+                "org.chromium.net.CronetEngine$Builder",
+                "org.chromium.net.ExperimentalCronetEngine$Builder"}) {
+            try {
+                Class<?> cb = Class.forName(clsName, false, loader);
+                for (Method m : cb.getDeclaredMethods()) {
+                    if (!m.getName().equals("build") && !m.getName().equals("buildExperimental")) continue;
+                    if (m.getParameterCount() != 0 || Modifier.isAbstract(m.getModifiers())) continue;
+                    if (!hookedAuthMethods.add(m)) continue;
+                    hook(m).intercept(chain -> {
+                        Object engine = chain.proceed();
+                        if (engine != null) hookCronetEngineClass(engine.getClass());
+                        return engine;
+                    });
+                }
+                trace("Hooked " + clsName);
+            } catch (Throwable t) {
+                trace("Skip " + clsName + ": " + t.getClass().getSimpleName());
+            }
+        }
+
+        // 2. oauth.AccessToken (0-arg ctor; token passes through setAccessToken / getAccessToken).
+        try {
+            Class<?> oauth = Class.forName("com.spotify.authentication.oauth.AccessToken", false, loader);
+            try {
+                Method setTok = oauth.getDeclaredMethod("setAccessToken", String.class);
+                hook(setTok).intercept(chain -> {
+                    Object arg = chain.getArg(0);
+                    if (arg instanceof String && looksLikeBearer((String) arg)) {
+                        if (!loggedOauthHit) { loggedOauthHit = true; trace("Captured token via oauth.setAccessToken"); }
+                        forwardSpotifyAuth((String) arg, null);
+                    }
+                    return chain.proceed();
+                });
+            } catch (Throwable ignored) { }
+            try {
+                Method getTok = oauth.getDeclaredMethod("getAccessToken");
+                hook(getTok).intercept(chain -> {
+                    Object res = chain.proceed();
+                    if (res instanceof String && looksLikeBearer((String) res)) {
+                        if (!loggedOauthHit) { loggedOauthHit = true; trace("Captured token via oauth.getAccessToken"); }
+                        forwardSpotifyAuth((String) res, null);
+                    }
+                    return res;
+                });
+            } catch (Throwable ignored) { }
+            trace("Hooked oauth.AccessToken getters/setters");
+        } catch (Throwable t) {
+            trace("oauth.AccessToken hook unavailable: " + t.getClass().getSimpleName());
+        }
+
+        // 3. EsAccessToken$AccessToken (obfuscated q()/r() + token_ field) & AccessTokenResponse.o().
+        try {
+            Class<?> es = Class.forName("com.spotify.authentication.login5esperanto.EsAccessToken$AccessToken", false, loader);
+            Field tf = null;
+            try {
+                tf = es.getDeclaredField("token_");
+                tf.setAccessible(true);
+            } catch (Throwable ignored) { }
+            final Field tokenField = tf;
+
+            int esCount = 0;
+            for (Method m : es.getDeclaredMethods()) {
+                if (m.getParameterCount() != 0 || m.getReturnType() != String.class) continue;
+                if (m.getName().equals("toString") || Modifier.isStatic(m.getModifiers())) continue;
+                hook(m).intercept(chain -> {
+                    Object res = chain.proceed();
+                    String tok = (res instanceof String && looksLikeBearer((String) res)) ? (String) res : null;
+                    if (tok == null && tokenField != null && chain.getThisObject() != null) {
+                        try {
+                            Object fv = tokenField.get(chain.getThisObject());
+                            if (fv instanceof String && looksLikeBearer((String) fv)) tok = (String) fv;
+                        } catch (Throwable ignored) { }
+                    }
+                    if (tok != null) {
+                        if (!loggedEsHit) { loggedEsHit = true; trace("Captured token via EsAccessToken." + m.getName()); }
+                        forwardSpotifyAuth(tok, null);
+                    }
+                    return res;
+                });
+                esCount++;
+            }
+
+            try {
+                Class<?> esResp = Class.forName("com.spotify.authentication.login5esperanto.EsAccessTokenClient$AccessTokenResponse", false, loader);
+                for (Method m : esResp.getDeclaredMethods()) {
+                    if (m.getParameterCount() == 0 && m.getReturnType() == es && !Modifier.isStatic(m.getModifiers())) {
+                        hook(m).intercept(chain -> {
+                            Object res = chain.proceed();
+                            if (res != null && tokenField != null) {
+                                try {
+                                    Object fv = tokenField.get(res);
+                                    if (fv instanceof String && looksLikeBearer((String) fv)) {
+                                        if (!loggedEsHit) { loggedEsHit = true; trace("Captured token via AccessTokenResponse." + m.getName()); }
+                                        forwardSpotifyAuth((String) fv, null);
+                                    }
+                                } catch (Throwable ignored) { }
+                            }
+                            return res;
+                        });
+                    }
+                }
+            } catch (Throwable ignored) { }
+            trace("Hooked EsAccessToken (" + esCount + " String getters)");
+        } catch (Throwable t) {
+            trace("EsAccessToken hook unavailable: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private void hookCronetEngineClass(Class<?> cls) {
+        if (!loggedCronetEngine) {
+            loggedCronetEngine = true;
+            trace("Hooked CronetEngine impl: " + cls.getName());
+        }
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (!m.getName().equals("newUrlRequestBuilder") || Modifier.isAbstract(m.getModifiers())) continue;
+                if (!hookedAuthMethods.add(m)) continue;
+                try {
+                    hook(m).intercept(chain -> {
+                        Object builder = chain.proceed();
+                        if (builder != null) hookCronetUrlBuilderClass(builder.getClass());
+                        return builder;
+                    });
+                } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private void hookCronetUrlBuilderClass(Class<?> cls) {
+        if (!loggedCronetBuilder) {
+            loggedCronetBuilder = true;
+            trace("Hooked Cronet UrlRequest.Builder: " + cls.getName());
+        }
+        for (Class<?> c = cls; c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (!m.getName().equals("addHeader") || Modifier.isAbstract(m.getModifiers())) continue;
+                Class<?>[] params = m.getParameterTypes();
+                if (params.length != 2 || params[0] != String.class || params[1] != String.class) continue;
+                if (!hookedAuthMethods.add(m)) continue;
+                try {
+                    hook(m).intercept(chain -> {
+                        Object nameObj = chain.getArg(0);
+                        Object valObj = chain.getArg(1);
+                        if (nameObj instanceof String && valObj instanceof String) {
+                            String name = (String) nameObj;
+                            String val = (String) valObj;
+                            if (name.equalsIgnoreCase("Authorization") && val.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                                String tok = val.substring(7).trim();
+                                if (looksLikeBearer(tok)) forwardSpotifyAuth(tok, null);
+                            } else if (name.equalsIgnoreCase("client-token") && val.length() >= 20) {
+                                forwardSpotifyAuth(null, val.trim());
+                            }
+                        }
+                        return chain.proceed();
+                    });
+                } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private static boolean looksLikeBearer(String s) {
+        return s != null && s.length() >= 40 && !s.contains(" ") && !s.startsWith("http");
+    }
+
+    private void forwardSpotifyAuth(String accessToken, String clientToken) {
+        boolean updated = false;
+        if (accessToken != null && !accessToken.isEmpty() && !accessToken.equals(bufferedAccessToken)) {
+            bufferedAccessToken = accessToken;
+            updated = true;
+        }
+        if (clientToken != null && !clientToken.isEmpty() && !clientToken.equals(bufferedClientToken)) {
+            bufferedClientToken = clientToken;
+            updated = true;
+        }
+        if (updated) worker.execute(() -> flushBufferedAuth(0));
+    }
+
+    private void flushBufferedAuth(int attempt) {
+        String a = bufferedAccessToken;
+        String c = bufferedClientToken;
+        boolean sendA = !a.isEmpty() && !a.equals(lastSentAccessToken);
+        boolean sendC = !c.isEmpty() && !c.equals(lastSentClientToken);
+        if (!sendA && !sendC) return;
+        if (context == null) {
+            if (attempt < 5) worker.schedule(() -> flushBufferedAuth(attempt + 1), 1000, TimeUnit.MILLISECONDS);
+            return;
+        }
+        try {
+            Bundle b = new Bundle();
+            if (sendA) b.putString("accessToken", a);
+            if (sendC) b.putString("clientToken", c);
+            context.getContentResolver().call(CanvasProvider.URI, "spotifyAuth", null, b);
+            if (sendA) lastSentAccessToken = a;
+            if (sendC) lastSentClientToken = c;
+            trace("Sent Spotify auth (access=" + sendA + ", client=" + sendC + ")");
+        } catch (Throwable t) {
+            trace("Spotify auth IPC failed (try " + attempt + "): " + t.getClass().getSimpleName());
+            requestBridge();
+            if (attempt < 5) worker.schedule(() -> flushBufferedAuth(attempt + 1), 1200, TimeUnit.MILLISECONDS);
+        }
     }
 
     private void publish(String track, String url) {

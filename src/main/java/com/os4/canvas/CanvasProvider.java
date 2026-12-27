@@ -16,15 +16,14 @@ public final class CanvasProvider extends ContentProvider {
     private static final String[] HOSTS = {"com.yzc26623.HyperMusicCoverEnhanced", "top.yzc26623.HMCEnhanced"};
     private static final String MANAGE_EXTENSION = "com.yzc26623.HyperCanvas.permission.MANAGE_EXTENSION";
     private SharedPreferences prefs;
+
     @Override public boolean onCreate() {
         prefs = getContext().getSharedPreferences("canvas", 0);
         if (!prefs.getBoolean("defaultDim35", false)) {
             SharedPreferences.Editor editor = prefs.edit().putBoolean("defaultDim35", true);
-            // Upgrade the beta's old default while retaining other selected dimming levels.
             if (prefs.getInt("dim", 20) == 20) editor.putInt("dim", 35);
             editor.apply();
         }
-        // An APK update must not reuse activation flags from an older loaded module.
         if (prefs.getInt("setupInstalledVersion", 0) != BuildConfig.VERSION_CODE) {
             prefs.edit().putInt("setupInstalledVersion", BuildConfig.VERSION_CODE)
                 .putInt("setupVersion", 0).putLong("setupGeneration", 0L).putLong("setupStartedAt", 0L)
@@ -33,21 +32,22 @@ public final class CanvasProvider extends ContentProvider {
         grantBridgeVisibility(getContext());
         return true;
     }
+
     static void grantBridgeVisibility(Context context) {
-        // A URI grant makes the extension visible to Spotify without changing its manifest.
         for (String target : new String[]{"com.spotify.music", "com.mochy.mochymusic", "com.android.systemui"}) {
             try { context.grantUriPermission(target, URI, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
             catch (RuntimeException e) { android.util.Log.w("MCCanvas", "Bridge visibility grant failed", e); }
         }
     }
+
     private boolean caller(String target) {
         String[] names = getContext().getPackageManager().getPackagesForUid(Binder.getCallingUid());
         if (names != null) for (String name : names) if (target.equals(name)) return true;
         return false;
     }
+
     private boolean host() {
         Context context = getContext();
-        // HyperOS may hide the host package even during a valid, signature-permission IPC.
         if (Binder.getCallingUid() >= android.os.Process.FIRST_APPLICATION_UID
             && context.checkCallingPermission(MANAGE_EXTENSION) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             return true;
@@ -58,14 +58,21 @@ public final class CanvasProvider extends ContentProvider {
         }
         return false;
     }
+
     private boolean enabled() {
         return CanvasPolicy.enabled(prefs.getBoolean("enabled", false), prefs.getBoolean("hostBlocked", false));
     }
+
     @Override public synchronized Bundle call(String method, String arg, Bundle data) {
         boolean own = Binder.getCallingUid() == android.os.Process.myUid();
-        boolean host = host(), spotify = caller("com.spotify.music") || caller("com.mochy.mochymusic"), system = caller("com.android.systemui");
-        if (!own && !host && !spotify && !system) throw new SecurityException("Untrusted Canvas bridge caller");
+        boolean host = host();
+        boolean spotifyApp = caller("com.spotify.music");
+        boolean mochyApp = caller("com.mochy.mochymusic");
+        boolean player = spotifyApp || mochyApp;
+        boolean system = caller("com.android.systemui");
+        if (!own && !host && !player && !system) throw new SecurityException("Untrusted Canvas bridge caller");
         Bundle out = new Bundle();
+
         if ("schema".equals(method)) {
             if (!host && !own) throw new SecurityException("Only the host can read the settings page");
             return Schema.build(getContext(), data == null ? null : data.getString("locale"));
@@ -99,18 +106,41 @@ public final class CanvasProvider extends ContentProvider {
                 ScopeRequester.request();
             }
             if (!prefs.getBoolean("enabled", false)) {
-                prefs.edit().remove("entries").remove("lastTrack").remove("recentTracks").apply();
-                CanvasCache.clear(getContext());
+                // Cancel in-flight downloads only; preserve the 1 GB disk cache to avoid re-downloading.
+                CanvasCache.cancelPending();
             }
             getContext().getContentResolver().notifyChange(URI, null);
+        } else if ("spotifyAuth".equals(method)) {
+            if (!spotifyApp && !own) throw new SecurityException("Only Spotify can publish auth");
+            if (data != null) {
+                SpotifyCanvasFetcher.saveAuth(getContext(),
+                        data.getString("accessToken"),
+                        data.getString("clientToken"));
+            }
+            return out;
+        } else if ("checkMochy".equals(method)) {
+            if (!mochyApp && !own) throw new SecurityException("Only Mochy can check local cache");
+            out.putString("state", enabled() ? SpotifyCanvasFetcher.checkLocal(getContext(), arg) : "disabled");
+            return out;
+        } else if ("resolveMochy".equals(method)) {
+            if (!mochyApp && !own) throw new SecurityException("Only Mochy can request Spotify lookup");
+            if (enabled() && data != null) {
+                SpotifyCanvasFetcher.resolveAsync(
+                        getContext(),
+                        data.getString("track"),
+                        data.getString("title"),
+                        data.getString("artist"),
+                        data.getString("album"),
+                        data.getLong("durationMs", 0L));
+            }
+            return out;
         } else if ("window".equals(method)) {
-            if (!system && !spotify) throw new SecurityException("Only hooked playback processes can select the playback window");
+            if (!system && !player) throw new SecurityException("Only hooked playback processes can select the playback window");
             java.util.ArrayList<String> recent = new java.util.ArrayList<>();
             try {
                 org.json.JSONArray stored = new org.json.JSONArray(prefs.getString("recentTracks", "[]"));
                 for (int i = 0; i < stored.length(); i++) recent.add(stored.optString(i));
             } catch (Exception ignored) { }
-            // A session without queue neighbors must not evict the previous track's video.
             java.util.LinkedHashSet<String> tracks = CanvasPolicy.window(arg,
                     data == null ? null : data.getString("previous"),
                     data == null ? null : data.getString("next"), recent);
@@ -119,23 +149,21 @@ public final class CanvasProvider extends ContentProvider {
                 CanvasCache.window(getContext(), tracks);
                 try {
                     JSONObject entries = new JSONObject(prefs.getString("entries", "{}"));
-                    java.util.ArrayList<String> remove = new java.util.ArrayList<>();
-                    java.util.Iterator<String> keys = entries.keys();
-                    while (keys.hasNext()) { String key = keys.next(); if (!tracks.contains(key)) remove.add(key); }
-                    for (String key : remove) entries.remove(key);
-                    prefs.edit().putString("entries", entries.toString()).apply();
-                    for (String track : tracks) { String url = entries.optString(track); if (CanvasPolicy.video(url)) CanvasCache.fetch(getContext(), track, url); }
+                    for (String track : tracks) {
+                        String url = entries.optString(track);
+                        if (CanvasPolicy.video(url)) CanvasCache.fetch(getContext(), track, url);
+                    }
                 } catch (Exception ignored) { }
             }
         } else if ("canvas".equals(method)) {
-            if (!spotify) throw new SecurityException("Only Spotify can publish Canvas");
+            if (!player) throw new SecurityException("Only hooked players can publish Canvas");
             String track = CanvasPolicy.track(data == null ? null : data.getString("track"));
             String url = data == null ? null : data.getString("url");
             if (enabled() && !track.isEmpty() && CanvasCache.allowed(track) && CanvasPolicy.video(url)) {
                 try {
                     JSONObject entries = new JSONObject(prefs.getString("entries", "{}"));
                     entries.remove(track);
-                    while (entries.length() >= 3) entries.remove(entries.keys().next());
+                    while (entries.length() >= 32) entries.remove(entries.keys().next());
                     entries.put(track, url);
                     prefs.edit().putString("entries", entries.toString()).putString("lastTrack", track).apply();
                     CanvasCache.fetch(getContext(), track, url);
@@ -143,19 +171,19 @@ public final class CanvasProvider extends ContentProvider {
                 } catch (Exception ignored) { }
             }
         } else if ("heartbeat".equals(method)) {
-            if (!spotify && !system) throw new SecurityException("Only hooked processes can report status");
+            if (!player && !system) throw new SecurityException("Only hooked processes can report status");
             SharedPreferences.Editor editor = prefs.edit()
-                    .putLong(spotify ? "spotifySeen" : "systemSeen", System.currentTimeMillis());
+                    .putLong(player ? "spotifySeen" : "systemSeen", System.currentTimeMillis());
             if (data != null && CanvasSetupPolicy.accepts(prefs.getLong("setupGeneration", 0L),
                     data.getLong("setupGeneration", -1L), data.getLong("loadedVersion", -1L), BuildConfig.VERSION_CODE)) {
-                editor.putBoolean(spotify ? "setupSpotify" : "setupSystem", true);
-                // Spotify loads its hook next time the user opens it; only SystemUI must be live.
+                editor.putBoolean(player ? "setupSpotify" : "setupSystem", true);
                 if (system) {
                     editor.putInt("setupVersion", BuildConfig.VERSION_CODE).putLong("setupStartedAt", 0L);
                 }
             }
             editor.commit();
         } else if (!"query".equals(method)) throw new IllegalArgumentException("Unknown Canvas operation");
+
         out.putBoolean("installed", true);
         out.putBoolean("hostBlocked", prefs.getBoolean("hostBlocked", false));
         out.putBoolean("requestedEnabled", prefs.getBoolean("enabled", false));
@@ -167,7 +195,6 @@ public final class CanvasProvider extends ContentProvider {
         out.putInt("blur", prefs.getInt("blur", 18));
         out.putInt("coverDim", prefs.getInt("coverDim", 45));
         out.putLong("setupGeneration", prefs.getLong("setupGeneration", 0L));
-        // Only the settings app needs live LSPosed queries, not the video rendering path.
         if (host || own) {
             boolean scopesGranted = ScopeRequester.granted();
             if (ScopeRequester.connected() && !scopesGranted && prefs.getInt("setupVersion", 0) != 0) {
@@ -201,6 +228,7 @@ public final class CanvasProvider extends ContentProvider {
         } catch (Exception ignored) { }
         return out;
     }
+
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         if ((!caller("com.android.systemui") && Binder.getCallingUid() != android.os.Process.myUid())
                 || !"r".equals(mode) || !enabled()) throw new FileNotFoundException("Canvas unavailable");
@@ -208,8 +236,10 @@ public final class CanvasProvider extends ContentProvider {
         if (path.size() != 2 || !"video".equals(path.get(0))) throw new FileNotFoundException("Invalid Canvas path");
         File file = CanvasCache.file(getContext(), path.get(1));
         if (file == null || !file.isFile()) throw new FileNotFoundException("Canvas is not cached");
+        CanvasCache.touch(file);
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
     }
+
     @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
     @Override public String getType(Uri u) { return null; }
     @Override public Uri insert(Uri u, ContentValues v) { throw new UnsupportedOperationException(); }
