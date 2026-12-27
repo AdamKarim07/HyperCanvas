@@ -15,7 +15,11 @@ public final class CanvasProvider extends ContentProvider {
     public static final Uri URI = Uri.parse("content://com.yzc26623.HyperCanvas.bridge");
     private static final String[] HOSTS = {"com.yzc26623.HyperMusicCoverEnhanced", "top.yzc26623.HMCEnhanced"};
     private static final String MANAGE_EXTENSION = "com.yzc26623.HyperCanvas.permission.MANAGE_EXTENSION";
+    private static final long SPOTIFY_FALLBACK_GRACE_MS = 1500L;
+    private static final long APPLE_FALLBACK_GRACE_MS = 2500L;
     private SharedPreferences prefs;
+    private String seenTrack = "";
+    private long seenTrackAtMs = 0L;
 
     @Override public boolean onCreate() {
         prefs = getContext().getSharedPreferences("canvas", 0);
@@ -100,7 +104,11 @@ public final class CanvasProvider extends ContentProvider {
                 .putInt("renderer", data.getInt("renderer", prefs.getInt("renderer", 0)) == 1 ? 1 : 0)
                 .putInt("dim", Math.max(0, Math.min(80, data.getInt("dim", 35))))
                 .putInt("blur", Math.max(0, Math.min(40, data.getInt("blur", 18))))
-                .putInt("coverDim", Math.max(0, Math.min(80, data.getInt("coverDim", 45)))).apply();
+                .putInt("coverDim", Math.max(0, Math.min(80, data.getInt("coverDim", 45))))
+                .putInt("canvasSource", Math.max(0, Math.min(3, data.getInt("canvasSource", prefs.getInt("canvasSource", 0)))))
+                .putInt("appleShape", Math.max(0, Math.min(2, data.getInt("appleShape", prefs.getInt("appleShape", 0)))))
+                .putInt("appleQuality", Math.max(0, Math.min(2, data.getInt("appleQuality", prefs.getInt("appleQuality", 1)))))
+                .apply();
             if (enabled()) {
                 grantBridgeVisibility(getContext());
                 ScopeRequester.request();
@@ -108,6 +116,7 @@ public final class CanvasProvider extends ContentProvider {
             if (!prefs.getBoolean("enabled", false)) {
                 // Cancel in-flight downloads only; preserve the 1 GB disk cache to avoid re-downloading.
                 CanvasCache.cancelPending();
+                AppleCanvasCache.cancelPending();
             }
             getContext().getContentResolver().notifyChange(URI, null);
         } else if ("spotifyAuth".equals(method)) {
@@ -194,6 +203,12 @@ public final class CanvasProvider extends ContentProvider {
         out.putInt("dim", prefs.getInt("dim", 35));
         out.putInt("blur", prefs.getInt("blur", 18));
         out.putInt("coverDim", prefs.getInt("coverDim", 45));
+        int canvasSource = Math.max(0, Math.min(3, prefs.getInt("canvasSource", 0)));
+        int appleShape = Math.max(0, Math.min(2, prefs.getInt("appleShape", 0)));
+        int appleQuality = Math.max(0, Math.min(2, prefs.getInt("appleQuality", 1)));
+        out.putInt("canvasSource", canvasSource);
+        out.putInt("appleShape", appleShape);
+        out.putInt("appleQuality", appleQuality);
         out.putLong("setupGeneration", prefs.getLong("setupGeneration", 0L));
         if (host || own) {
             boolean scopesGranted = ScopeRequester.granted();
@@ -217,13 +232,79 @@ public final class CanvasProvider extends ContentProvider {
             JSONObject entries = new JSONObject(prefs.getString("entries", "{}"));
             File[] cached = new File(getContext().getCacheDir(), "canvas-videos").listFiles((dir, name) -> name.endsWith(".mp4"));
             out.putInt("count", cached == null ? 0 : cached.length);
+            out.putInt("appleCount", AppleCanvasCache.count(getContext()));
             String track = CanvasPolicy.track(arg);
             if (!track.isEmpty() && enabled()) {
-                File file = CanvasCache.file(getContext(), track);
-                String url = entries.optString(track);
-                if (file != null && file.isFile()) {
-                    out.putString("url", URI + "/video/" + track.substring(14));
-                } else if (CanvasPolicy.video(url)) CanvasCache.fetch(getContext(), track, url);
+                long nowMs = SystemClock.elapsedRealtime();
+                if (!track.equals(seenTrack)) {
+                    seenTrack = track;
+                    seenTrackAtMs = nowMs;
+                }
+                long elapsedMs = nowMs - seenTrackAtMs;
+
+                File spotifyFile = CanvasCache.file(getContext(), track);
+                String spotifyUrl = entries.optString(track);
+                boolean hasSpotifyFile = spotifyFile != null && spotifyFile.isFile();
+                boolean hasSpotifyUrl = CanvasPolicy.video(spotifyUrl);
+
+                String metaTitle = data == null ? "" : data.getString("title", "");
+                String metaArtist = data == null ? "" : data.getString("artist", "");
+                String metaAlbum = data == null ? "" : data.getString("album", "");
+                boolean hasMeta = !metaTitle.isEmpty() || !metaArtist.isEmpty() || !metaAlbum.isEmpty();
+
+                if (canvasSource == 3) {
+                    // Spotify only
+                    if (hasSpotifyFile) out.putString("url", URI + "/video/" + track.substring(14));
+                    else if (hasSpotifyUrl) CanvasCache.fetch(getContext(), track, spotifyUrl);
+                } else if (canvasSource == 2) {
+                    // Apple Music only
+                    if (hasMeta) {
+                        String appleKey = AppleCanvasFetcher.findCachedAssetKey(
+                                getContext(), metaTitle, metaArtist, metaAlbum, appleShape, appleQuality);
+                        if (!appleKey.isEmpty()) out.putString("url", URI + "/apple/" + appleKey);
+                        else AppleCanvasFetcher.resolveAsync(
+                                getContext(), metaTitle, metaArtist, metaAlbum, appleShape, appleQuality);
+                    }
+                } else if (canvasSource == 1) {
+                    // Apple Music first, Spotify fallback
+                    String appleKey = hasMeta ? AppleCanvasFetcher.findCachedAssetKey(
+                            getContext(), metaTitle, metaArtist, metaAlbum, appleShape, appleQuality) : "";
+                    if (!appleKey.isEmpty()) {
+                        out.putString("url", URI + "/apple/" + appleKey);
+                    } else {
+                        boolean appleMiss = !hasMeta || AppleCanvasFetcher.isKnownMiss(
+                                getContext(), metaTitle, metaArtist, metaAlbum, appleShape);
+                        if (!appleMiss) {
+                            AppleCanvasFetcher.resolveAsync(
+                                    getContext(), metaTitle, metaArtist, metaAlbum, appleShape, appleQuality);
+                        }
+                        if (appleMiss || elapsedMs >= APPLE_FALLBACK_GRACE_MS) {
+                            if (hasSpotifyFile) out.putString("url", URI + "/video/" + track.substring(14));
+                            else if (hasSpotifyUrl) CanvasCache.fetch(getContext(), track, spotifyUrl);
+                        }
+                    }
+                } else {
+                    // Default (0): Spotify first, Apple Music fallback
+                    if (hasSpotifyFile) {
+                        out.putString("url", URI + "/video/" + track.substring(14));
+                    } else if (hasSpotifyUrl) {
+                        CanvasCache.fetch(getContext(), track, spotifyUrl);
+                    } else if (hasMeta) {
+                        boolean spotifyKnownMiss = track.startsWith("spotify:track:mc")
+                                && "none".equals(SpotifyCanvasFetcher.checkLocal(getContext(), track));
+                        if (spotifyKnownMiss || elapsedMs >= SPOTIFY_FALLBACK_GRACE_MS) {
+                            String appleKey = AppleCanvasFetcher.findCachedAssetKey(
+                                    getContext(), metaTitle, metaArtist, metaAlbum, appleShape, appleQuality);
+                            if (!appleKey.isEmpty()) {
+                                out.putString("url", URI + "/apple/" + appleKey);
+                            } else if (!AppleCanvasFetcher.isKnownMiss(
+                                    getContext(), metaTitle, metaArtist, metaAlbum, appleShape)) {
+                                AppleCanvasFetcher.resolveAsync(
+                                        getContext(), metaTitle, metaArtist, metaAlbum, appleShape, appleQuality);
+                            }
+                        }
+                    }
+                }
             }
         } catch (Exception ignored) { }
         return out;
@@ -233,6 +314,12 @@ public final class CanvasProvider extends ContentProvider {
         if ((!caller("com.android.systemui") && Binder.getCallingUid() != android.os.Process.myUid())
                 || !"r".equals(mode) || !enabled()) throw new FileNotFoundException("Canvas unavailable");
         java.util.List<String> path = uri.getPathSegments();
+        if (path.size() == 2 && "apple".equals(path.get(0))) {
+            File file = AppleCanvasCache.file(getContext(), path.get(1));
+            if (file == null || !file.isFile()) throw new FileNotFoundException("Apple Canvas is not cached");
+            AppleCanvasCache.touch(file);
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+        }
         if (path.size() != 2 || !"video".equals(path.get(0))) throw new FileNotFoundException("Invalid Canvas path");
         File file = CanvasCache.file(getContext(), path.get(1));
         if (file == null || !file.isFile()) throw new FileNotFoundException("Canvas is not cached");

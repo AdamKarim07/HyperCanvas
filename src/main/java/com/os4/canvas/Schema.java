@@ -28,26 +28,54 @@ final class Schema {
         Bundle renderer = item(c, "choice", "renderer", R.string.schema_renderer, R.string.schema_renderer_summary, "enabled");
         renderer.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
             c.getString(R.string.schema_renderer_texture), c.getString(R.string.schema_renderer_gles))));
-        // The OpenGL renderer has its own surface, which the glass cannot sample.
         Bundle glass = item(c, "switch", "clockGlass", R.string.schema_clock_glass, R.string.schema_clock_glass_summary,
             "enabled", "renderer=0");
+
+        Bundle source = item(c, "choice", "canvasSource", R.string.schema_source, R.string.schema_source_summary, "enabled");
+        source.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
+            c.getString(R.string.schema_source_spotify_apple),
+            c.getString(R.string.schema_source_apple_spotify),
+            c.getString(R.string.schema_source_apple_only),
+            c.getString(R.string.schema_source_spotify_only))));
+
+        Bundle appleShape = item(c, "choice", "appleShape", R.string.schema_apple_shape, R.string.schema_apple_shape_summary, "enabled");
+        appleShape.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
+            c.getString(R.string.schema_apple_shape_tall_first),
+            c.getString(R.string.schema_apple_shape_square),
+            c.getString(R.string.schema_apple_shape_tall))));
+
+        Bundle appleQuality = item(c, "choice", "appleQuality", R.string.schema_apple_quality, R.string.schema_apple_quality_summary, "enabled");
+        appleQuality.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
+            c.getString(R.string.schema_apple_quality_light),
+            c.getString(R.string.schema_apple_quality_balanced),
+            c.getString(R.string.schema_apple_quality_best))));
+
         Bundle cache = item(c, "text", "count", 0, 0, "enabled");
         cache.putString("text", c.getString(R.string.schema_cache));
+        Bundle appleCache = item(c, "text", "appleCount", 0, 0, "enabled");
+        appleCache.putString("text", c.getString(R.string.schema_apple_cache));
         Bundle note = item(c, "text", null, 0, 0);
         note.putString("text", c.getString(R.string.schema_note));
+
         ArrayList<Bundle> groups = new ArrayList<>();
-        String display = c.getString(R.string.schema_group_display), effects = c.getString(R.string.schema_group_effects);
+        String display = c.getString(R.string.schema_group_display);
+        String sources = c.getString(R.string.schema_group_sources);
+        String effects = c.getString(R.string.schema_group_effects);
+
         groups.add(group(null, enabled));
         groups.add(group(display, renderer));
         groups.add(group(display,
             item(c, "switch", "showInPill", R.string.schema_show_in_pill, R.string.schema_show_in_pill_summary, "enabled"),
             glass));
+        groups.add(group(sources, source));
+        groups.add(group(sources, appleShape, appleQuality));
         groups.add(group(effects, slider(c, "dim", R.string.schema_dim, 80, 35, "%")));
         groups.add(group(effects,
             slider(c, "blur", R.string.schema_cover_blur, 40, 18, ""),
             slider(c, "coverDim", R.string.schema_cover_dim, 80, 45, "%")));
-        groups.add(group(effects, cache));
+        groups.add(group(effects, cache, appleCache));
         groups.add(group(null, note));
+
         Bundle out = new Bundle();
         out.putParcelableArrayList("groups", groups);
         return out;

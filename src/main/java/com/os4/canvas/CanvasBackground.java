@@ -214,10 +214,28 @@ final class CanvasBackground {
                         }
                         context.getContentResolver().call(CanvasProvider.URI, "window", track, neighbors);
                     }
-                    Bundle result = context.getContentResolver().call(CanvasProvider.URI, "query", track, null);
+                    Bundle queryMeta = null;
+                    if (metadata != null && !track.isEmpty()) {
+                        queryMeta = new Bundle();
+                        String metaTitle = metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
+                        String metaArtist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                        if (metaArtist == null || metaArtist.trim().isEmpty()) {
+                            metaArtist = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+                        }
+                        String metaAlbum = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM);
+                        if (metaTitle != null) queryMeta.putString("title", metaTitle);
+                        if (metaArtist != null) queryMeta.putString("artist", metaArtist);
+                        if (metaAlbum != null) queryMeta.putString("album", metaAlbum);
+                        queryMeta.putString("pkg", selectedPkg);
+                    }
+                    Bundle result = context.getContentResolver().call(CanvasProvider.URI, "query", track, queryMeta);
                     String url = result == null ? "" : result.getString("url", "");
                     boolean temporary = selected == null;
-                    if (!url.equals(CanvasProvider.URI + "/video/" + (track.isEmpty() ? "" : track.substring(14)))) main.post(() -> {
+                    String expectedVideo = track.isEmpty() ? "" : (CanvasProvider.URI + "/video/" + track.substring(14));
+                    String applePrefix = CanvasProvider.URI + "/apple/";
+                    boolean validUrl = !track.isEmpty() && (url.equals(expectedVideo)
+                            || (url.startsWith(applePrefix) && url.length() > applePrefix.length()));
+                    if (!validUrl) main.post(() -> {
                         if (holdForCanvas(track, temporary)) return;
                         backdropAllowed = true; artworkFallback = !temporary && !track.isEmpty(); fadeOutThenClear(); host(false, temporary);
                     });
@@ -231,7 +249,11 @@ final class CanvasBackground {
                         backdropAllowed = true;
                         artworkFallback = false;
                         normalDim = result.getInt("dim", 35); coverDim = result.getInt("coverDim", 45); blur = result.getInt("blur", 18);
-                        if (!track.equals(currentTrack) || !url.equals(desired)) {
+                        boolean sameAppleLoop = url.startsWith(applePrefix) && url.equals(desired)
+                                && layer != null && layer.isAttachedToWindow() && firstFrame;
+                        if (sameAppleLoop) {
+                            currentTrack = track;
+                        } else if (!track.equals(currentTrack) || !url.equals(desired)) {
                             // From one Canvas to the next, the last frame stays until the new video's first:
                             // cut away, the wallpaper's cover change and a dark card flashed between them.
                             // shortcut: TextureView only, its capture is synchronous; GL still cuts away.

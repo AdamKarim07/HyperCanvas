@@ -16,4 +16,22 @@
     <string name="schema_note">Experimental. Canvas is picked up when Spotify loads it, so you may need to open its Now Playing page first. Tracks without a Canvas keep the normal cover background. When Spotify provides them, up to three videos around the current track are kept. Turning HyperCanvas off clears its cache. The video stops when the screen goes off.</string>
     <string name="schema_group_display">Display</string>
     <string name="schema_group_effects">Effects</string>
+    <string name="schema_group_sources">Sources</string>
+    <string name="schema_source">Canvas source priority</string>
+    <string name="schema_source_summary">Choose whether Spotify Canvas or Apple Music animated artwork takes priority.</string>
+    <string name="schema_source_spotify_apple">Spotify first, Apple Music fallback</string>
+    <string name="schema_source_apple_spotify">Apple Music first, Spotify fallback</string>
+    <string name="schema_source_apple_only">Apple Music only</string>
+    <string name="schema_source_spotify_only">Spotify only</string>
+    <string name="schema_apple_shape">Apple artwork shape</string>
+    <string name="schema_apple_shape_summary">Tall (3:4) fills the lock screen best; falls back to Square (1:1) if unavailable.</string>
+    <string name="schema_apple_shape_tall_first">Tall (3:4), Square fallback</string>
+    <string name="schema_apple_shape_square">Square (1:1) only</string>
+    <string name="schema_apple_shape_tall">Tall (3:4) only</string>
+    <string name="schema_apple_quality">Apple video quality</string>
+    <string name="schema_apple_quality_summary">Cached locally in a separate 2 GB Apple cache so looping uses zero extra data.</string>
+    <string name="schema_apple_quality_light">Light (~480p, lowest data)</string>
+    <string name="schema_apple_quality_balanced">Balanced (~768p–1080p, default)</string>
+    <string name="schema_apple_quality_best">Best (highest SDR quality)</string>
+    <string name="schema_apple_cache">Cached Apple Canvas videos: %1$d</string>
 </resources>
