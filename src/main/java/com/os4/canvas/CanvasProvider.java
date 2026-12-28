@@ -114,9 +114,13 @@ public final class CanvasProvider extends ContentProvider {
                 ScopeRequester.request();
             }
             if (!prefs.getBoolean("enabled", false)) {
-                // Cancel in-flight downloads only; preserve the 1 GB disk cache to avoid re-downloading.
+                // Cancel in-flight downloads only; preserve disk caches to avoid re-downloading.
                 CanvasCache.cancelPending();
                 AppleCanvasCache.cancelPending();
+            } else {
+                int srcMode = prefs.getInt("canvasSource", 0);
+                if (srcMode == 2) CanvasCache.cancelPending();
+                else if (srcMode == 3) AppleCanvasCache.cancelPending();
             }
             getContext().getContentResolver().notifyChange(URI, null);
         } else if ("spotifyAuth".equals(method)) {
@@ -133,7 +137,7 @@ public final class CanvasProvider extends ContentProvider {
             return out;
         } else if ("resolveMochy".equals(method)) {
             if (!mochyApp && !own) throw new SecurityException("Only Mochy can request Spotify lookup");
-            if (enabled() && data != null) {
+            if (enabled() && data != null && prefs.getInt("canvasSource", 0) != 2) {
                 SpotifyCanvasFetcher.resolveAsync(
                         getContext(),
                         data.getString("track"),
@@ -158,9 +162,11 @@ public final class CanvasProvider extends ContentProvider {
                 CanvasCache.window(getContext(), tracks);
                 try {
                     JSONObject entries = new JSONObject(prefs.getString("entries", "{}"));
-                    for (String track : tracks) {
-                        String url = entries.optString(track);
-                        if (CanvasPolicy.video(url)) CanvasCache.fetch(getContext(), track, url);
+                    if (prefs.getInt("canvasSource", 0) != 2) {
+                        for (String track : tracks) {
+                            String url = entries.optString(track);
+                            if (CanvasPolicy.video(url)) CanvasCache.fetch(getContext(), track, url);
+                        }
                     }
                 } catch (Exception ignored) { }
             }
@@ -175,8 +181,10 @@ public final class CanvasProvider extends ContentProvider {
                     while (entries.length() >= 32) entries.remove(entries.keys().next());
                     entries.put(track, url);
                     prefs.edit().putString("entries", entries.toString()).putString("lastTrack", track).apply();
-                    CanvasCache.fetch(getContext(), track, url);
-                    getContext().getContentResolver().notifyChange(URI, null);
+                    if (prefs.getInt("canvasSource", 0) != 2) {
+                        CanvasCache.fetch(getContext(), track, url);
+                        getContext().getContentResolver().notifyChange(URI, null);
+                    }
                 } catch (Exception ignored) { }
             }
         } else if ("heartbeat".equals(method)) {
@@ -321,13 +329,26 @@ public final class CanvasProvider extends ContentProvider {
             File file = AppleCanvasCache.file(getContext(), path.get(1));
             if (file == null || !file.isFile()) throw new FileNotFoundException("Apple Canvas is not cached");
             AppleCanvasCache.touch(file);
+            logPlayback(getContext(), "APPLE", path.get(1), file);
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
         }
         if (path.size() != 2 || !"video".equals(path.get(0))) throw new FileNotFoundException("Invalid Canvas path");
         File file = CanvasCache.file(getContext(), path.get(1));
         if (file == null || !file.isFile()) throw new FileNotFoundException("Canvas is not cached");
         CanvasCache.touch(file);
+        logPlayback(getContext(), "SPOTIFY", path.get(1), file);
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+
+
+    private static synchronized void logPlayback(Context context, String source, String id, File file) {
+        if (context == null || file == null) return;
+        File log = new File(context.getCacheDir(), "canvas-playback.txt");
+        try (java.io.FileWriter w = new java.io.FileWriter(log, log.length() < 32768)) {
+            String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            w.write(ts + " [" + source + "] id=" + id + " file=" + file.getName() + " bytes=" + file.length() + "\n");
+        } catch (java.io.IOException ignored) { }
     }
 
     @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }

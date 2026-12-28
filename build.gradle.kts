@@ -8,7 +8,7 @@ android {
         applicationId = "com.yzc26623.HyperCanvas"
         minSdk = 35
         targetSdk = 37
-        versionCode = 14
+        versionCode = 15
         versionName = "0.2.0-beta"
     }
     buildFeatures { buildConfig = true }
