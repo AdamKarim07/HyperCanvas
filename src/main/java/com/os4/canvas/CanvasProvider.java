@@ -183,8 +183,11 @@ public final class CanvasProvider extends ContentProvider {
             if (!player && !system) throw new SecurityException("Only hooked processes can report status");
             SharedPreferences.Editor editor = prefs.edit()
                     .putLong(player ? "spotifySeen" : "systemSeen", System.currentTimeMillis());
-            if (data != null && CanvasSetupPolicy.accepts(prefs.getLong("setupGeneration", 0L),
-                    data.getLong("setupGeneration", -1L), data.getLong("loadedVersion", -1L), BuildConfig.VERSION_CODE)) {
+            long expectedGen = prefs.getLong("setupGeneration", 0L);
+            long reportedGen = data == null ? -1L : data.getLong("setupGeneration", -1L);
+            long loadedVer = data == null ? -1L : data.getLong("loadedVersion", -1L);
+            boolean cliActivated = system && expectedGen == 0L && loadedVer == BuildConfig.VERSION_CODE;
+            if (cliActivated || (data != null && CanvasSetupPolicy.accepts(expectedGen, reportedGen, loadedVer, BuildConfig.VERSION_CODE))) {
                 editor.putBoolean(player ? "setupSpotify" : "setupSystem", true);
                 if (system) {
                     editor.putInt("setupVersion", BuildConfig.VERSION_CODE).putLong("setupStartedAt", 0L);
