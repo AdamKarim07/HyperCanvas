@@ -106,7 +106,8 @@ final class CanvasBackground {
         return hostVideos;
     }
     private static final String APPLE_VIDEOS = "com.apple.android.music.playback.metadata.ALBUM_EDITORIAL_VIDEOS";
-    private static volatile boolean spotifyAsCover, appleAsCover, hostFullCover;
+    private static volatile boolean spotifyAsCover, appleAsCover, ytAsCover, hostFullCover;
+    private static volatile String ytSkips = "", ytKept = ""; private static volatile long ytDurMs;
     private static String lastWindow = "";
     private static boolean hasVideo;
     static void start(Context value) {
@@ -153,6 +154,7 @@ final class CanvasBackground {
                 clockGlass = config != null && config.getBoolean("clockGlass");
                 spotifyAsCover = config != null && config.getInt("styleSpotify") == 1;
                 appleAsCover = config != null && config.getInt("styleApple") == 1;
+                ytAsCover = config != null && config.getInt("styleYouTube") == 1;
                 syncClockGlass();
                 keepCacheClient(enabled && interactive && locked);
                 if (!enabled || !interactive || !locked) {
@@ -182,7 +184,7 @@ final class CanvasBackground {
                     MediaController selected = null;
                     for (MediaController item : sessions.getActiveSessions(null)) {
                         PlaybackState state = item.getPlaybackState();
-                        if (("com.spotify.music".equals(item.getPackageName()) || APPLE_MUSIC.equals(item.getPackageName()) && hostVideos()) && state != null
+                        if (("com.spotify.music".equals(item.getPackageName()) || "com.mochy.mochymusic".equals(item.getPackageName()) || APPLE_MUSIC.equals(item.getPackageName()) && hostVideos()) && state != null
                                 && CanvasPolicy.acceptPlaybackState(state.getState(), firstFrame && watched != null
                                     && watched.getSessionToken().equals(item.getSessionToken()))) {
                             // Spotify paused in the background must not shadow Apple Music playing.
@@ -202,7 +204,8 @@ final class CanvasBackground {
                     // Full screen wants Apple's tall video; a cover, card or full screen, the square one.
                     // The full screen cover shows it sharp at screen width, so it is fetched larger.
                     boolean sharp = hostFullCover, tall = !sharp && !appleAsCover;
-                    String identity = !apple ? identity(metadata) : metadata == null ? "" : CanvasPolicy.appleKey(
+                    String pkg = selected == null ? "" : selected.getPackageName();
+                    String identity = !apple ? ("com.mochy.mochymusic".equals(pkg) ? CanvasPolicy.mochyTrack(metadata) : identity(metadata)) : metadata == null ? "" : CanvasPolicy.appleKey(
                             metadata.getString(MediaMetadata.METADATA_KEY_TITLE), metadata.getString(MediaMetadata.METADATA_KEY_ARTIST),
                             metadata.getString(MediaMetadata.METADATA_KEY_ALBUM), tall, sharp);
                     // A seek can briefly omit metadata without changing the playing track.
@@ -240,11 +243,20 @@ final class CanvasBackground {
                         song.putBoolean("sharp", sharp);
                         await(track, song);
                     }
-                    Bundle result = context.getContentResolver().call(CanvasProvider.URI, "query", track, null);
+                    Bundle qm = null;
+                    if (metadata != null && !track.isEmpty()) {
+                        qm = new Bundle();
+                        qm.putString("title", metadata.getString(MediaMetadata.METADATA_KEY_TITLE));
+                        qm.putString("artist", metadata.getString(MediaMetadata.METADATA_KEY_ARTIST));
+                        qm.putString("album", metadata.getString(MediaMetadata.METADATA_KEY_ALBUM));
+                        qm.putLong("durationMs", metadata.getLong(MediaMetadata.METADATA_KEY_DURATION));
+                    }
+                    Bundle result = context.getContentResolver().call(CanvasProvider.URI, "query", track, qm);
                     String url = result == null ? "" : result.getString("url", "");
                     hasVideo = !url.isEmpty();
                     boolean temporary = selected == null;
-                    if (!url.equals(CanvasProvider.URI + "/video/" + (track.isEmpty() ? "" : track.substring(14)))) main.post(() -> {
+                    boolean ok = !track.isEmpty() && (url.equals(CanvasProvider.URI + "/video/" + track.substring(14)) || url.startsWith(CanvasProvider.URI + "/apple/") || url.startsWith(CanvasProvider.URI + "/yt/"));
+                    if (!ok) main.post(() -> {
                         if (holdForCanvas(track, temporary)) return;
                         backdropAllowed = true; artworkFallback = !temporary && !track.isEmpty(); fadeOutThenClear(); host(false, temporary);
                     });
@@ -562,7 +574,7 @@ final class CanvasBackground {
     /** The setting for the current track's player: show the video as HMC-E's big cover art, not behind it. */
     private static boolean asCover() {
         // HMC-E's full screen cover takes the same place as a backdrop: the video is the cover then.
-        return hostVideos() && (hostFullCover || (CanvasPolicy.isApple(currentTrack) ? appleAsCover : spotifyAsCover));
+        return hostVideos() && (hostFullCover || (desired.startsWith(CanvasProvider.URI + "/yt/") ? ytAsCover : (CanvasPolicy.isApple(currentTrack) || desired.startsWith(CanvasProvider.URI + "/apple/") ? appleAsCover : spotifyAsCover)));
     }
     private static final java.util.concurrent.atomic.AtomicBoolean awaiting = new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.ExecutorService waiter = java.util.concurrent.Executors.newSingleThreadExecutor();

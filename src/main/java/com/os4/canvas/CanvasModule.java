@@ -7,6 +7,8 @@ import android.content.Context;
 import android.os.*;
 import android.util.Log;
 import java.lang.reflect.*;
+import java.io.File;
+import java.util.*;
 import java.util.concurrent.*;
 import io.github.libxposed.api.XposedModule;
 
@@ -22,7 +24,9 @@ public final class CanvasModule extends XposedModule {
     private final java.util.LinkedHashMap<String, String> sent = new java.util.LinkedHashMap<>();
     @Override public void onPackageLoaded(PackageLoadedParam param) {
         String pkg = param.getPackageName();
-        if (!pkg.equals("com.spotify.music") && !pkg.equals("com.android.systemui")) return;
+        if (!pkg.equals("com.spotify.music") && !pkg.equals("com.mochy.mochymusic") && !pkg.equals("com.android.systemui")) return;
+        String proc = Application.getProcessName();
+        if (pkg.equals("com.mochy.mochymusic") && proc != null && !proc.equals(pkg)) return;
         processPackage = pkg;
         loaded = this;
         trace("Loaded into " + pkg);
@@ -41,6 +45,7 @@ public final class CanvasModule extends XposedModule {
                 } catch (Throwable t) { log(Log.WARN, "MCCanvas", "Application lookup failed", t); }
             });
             if (pkg.equals("com.spotify.music")) spotify(param.getDefaultClassLoader());
+            else if (pkg.equals("com.mochy.mochymusic")) mochy(param.getDefaultClassLoader());
             else {
                 Class<?> clock = Class.forName("com.android.keyguard.clock.KeyguardClockContainer", false, param.getDefaultClassLoader());
                 for (Constructor<?> ctor : clock.getDeclaredConstructors()) hook(ctor).intercept(chain -> {
@@ -147,6 +152,24 @@ public final class CanvasModule extends XposedModule {
                 writer.write(System.currentTimeMillis() + " " + message + "\n");
             }
         } catch (Exception ignored) { }
+    }
+    private void mochy(ClassLoader loader) throws Exception {
+        hook(android.media.session.MediaSession.class.getDeclaredMethod("setMetadata", android.media.MediaMetadata.class)).intercept(chain -> {
+            Object res = chain.proceed();
+            if (suspended || context == null) return res;
+            android.media.MediaMetadata md = (android.media.MediaMetadata) chain.getArg(0);
+            String track = CanvasPolicy.mochyTrack(md);
+            if (!track.isEmpty()) worker.execute(() -> {
+                Bundle d = new Bundle();
+                d.putString("track", track);
+                d.putString("title", md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE));
+                d.putString("artist", md.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST));
+                d.putString("album", md.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM));
+                d.putLong("durationMs", md.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION));
+                try { context.getContentResolver().call(CanvasProvider.URI, "resolveMochy", track, d); } catch (Throwable ignored) { }
+            });
+            return res;
+        });
     }
     private void spotify(ClassLoader loader) throws Exception {
         hook(android.media.session.MediaSession.class.getDeclaredMethod("setMetadata", android.media.MediaMetadata.class)).intercept(chain -> {
