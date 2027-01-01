@@ -183,5 +183,27 @@ public class YouTubeOfficialVideoScorerTest {
                 Arrays.asList(vertical, square), 20_000_000L));
         assertFalse(YouTubeOfficialVideoScorer.hasOnlyNonLandscapeStreams(
                 Arrays.asList(vertical, fourThree), 20_000_000L));
+
+        // Quality tier tests: Light (480p), Balanced (720p), Best (1080p)
+        YouTubeOfficialVideoScorer.StreamFormat p480 = new YouTubeOfficialVideoScorer.StreamFormat(
+                244, "https://x/480", "video/webm; codecs=\"vp9\"", 854, 480, 30, 4_000_000L, 400_000);
+        YouTubeOfficialVideoScorer.StreamFormat p1080 = new YouTubeOfficialVideoScorer.StreamFormat(
+                248, "https://x/1080", "video/webm; codecs=\"vp9\"", 1920, 1080, 30, 14_000_000L, 1_400_000);
+        List<YouTubeOfficialVideoScorer.StreamFormat> multi = Arrays.asList(p480, wide720, p1080);
+        assertEquals("https://x/480", YouTubeOfficialVideoScorer.rankStreams(multi, 20_000_000L, YouTubeOfficialVideoScorer.QUALITY_LIGHT).get(0).url);
+        assertEquals("https://x/720", YouTubeOfficialVideoScorer.rankStreams(multi, 20_000_000L, YouTubeOfficialVideoScorer.QUALITY_BALANCED).get(0).url);
+        assertEquals("https://x/1080", YouTubeOfficialVideoScorer.rankStreams(multi, 20_000_000L, YouTubeOfficialVideoScorer.QUALITY_BEST).get(0).url);
+    }
+
+    @Test
+    public void acceptsInternationalOmvAndCollabChannelsAndBlocksUnofficial() {
+        assertTrue(YouTubeOfficialVideoScorer.score(
+                cand("aS5KnnQosKY", "WEB", "CLAVE ESPECIAL and STREET MOB",
+                        "Clave Especial - SIETE [Video Oficial]", 10_000_000L, 153, true, false),
+                "SIETE", "Clave Especial", 136).accepted);
+        assertFalse(YouTubeOfficialVideoScorer.score(
+                cand("6dqUvbpIlBk", "WEB", "Herb Alpert",
+                        "Herb Alpert - Ladyfingers (Unofficial Video)", 2_000_000L, 165, true, false),
+                "Ladyfingers", "Herb Alpert", 165).accepted);
     }
 }

@@ -322,7 +322,7 @@ final class YouTubeCanvasFetcher {
         final Context appCtx = context.getApplicationContext();
         sbExecutor.execute(() -> {
             try {
-                SbResult sb = fetchSponsorBlockSkips(videoId);
+                SbResult sb = ytSync ? fetchSponsorBlockSkips(videoId) : new SbResult(false, new ArrayList<>(), 0L);
                 if (sb.conclusive) {
                     String encoded = YouTubeSyncMap.formatRanges(sb.skips);
                     YouTubeLookupStore.updateSync(appCtx, key, encoded, sb.origDurMs);
@@ -357,6 +357,10 @@ final class YouTubeCanvasFetcher {
     }
 
     static void resolveAsync(Context context, String title, String artist, long durationMs) {
+        resolveAsync(context, title, artist, durationMs, YouTubeOfficialVideoScorer.QUALITY_BALANCED, true);
+    }
+
+    static void resolveAsync(Context context, String title, String artist, long durationMs, int quality, boolean ytSync) {
         final String key = trackKey(title, artist);
         if (context == null || key.isEmpty()) return;
         final long token;
@@ -380,7 +384,7 @@ final class YouTubeCanvasFetcher {
                 try {
                     if (token != YouTubeCanvasCache.currentGeneration()) return;
                     resolveBlocking(appCtx, key, title.trim(), artist.trim(),
-                            durationMs > 0L ? (int) (durationMs / 1000L) : -1, token);
+                            durationMs > 0L ? (int) (durationMs / 1000L) : -1, token, quality, ytSync);
                 } catch (Throwable t) {
                     if (token == YouTubeCanvasCache.currentGeneration()) {
                         retryAfterMs.put(key, System.currentTimeMillis() + RETRY_BACKOFF_MS);
@@ -396,7 +400,7 @@ final class YouTubeCanvasFetcher {
     }
 
     private static void resolveBlocking(Context ctx, String key, String title, String artist,
-                                        int targetSec, long token) throws Exception {
+                                        int targetSec, long token, int quality, boolean ytSync) throws Exception {
         if (token != YouTubeCanvasCache.currentGeneration()) return;
         YouTubeLookupStore.Entry existing = YouTubeLookupStore.get(ctx, key);
         if (YouTubeLookupStore.isValidNegative(existing)) return;
@@ -416,7 +420,7 @@ final class YouTubeCanvasFetcher {
             log(ctx, "REFETCH " + artist + " - " + title + " -> " + existing.videoId);
             try {
                 fetchAndCacheBestStream(ctx, key, title, artist, existing.videoId,
-                        existing.author, existing.title, token, true, attempt);
+                        existing.author, existing.title, token, true, quality, ytSync, attempt);
             } catch (Exception e) {
                 attempt.finish(ctx, "ERR", e.getClass().getSimpleName() + ": " + e.getMessage());
                 throw e;
@@ -446,7 +450,7 @@ final class YouTubeCanvasFetcher {
                     + pick.candidate.rawTitle + " (" + pick.reason + ")");
             fetchAndCacheBestStream(ctx, key, title, artist,
                     pick.candidate.videoId, pick.candidate.author, pick.candidate.rawTitle,
-                    token, true, attempt);
+                    token, true, quality, ytSync, attempt);
         } catch (Exception e) {
             attempt.finish(ctx, "ERR", e.getClass().getSimpleName() + ": " + e.getMessage());
             throw e;
@@ -558,7 +562,7 @@ final class YouTubeCanvasFetcher {
     }
 
     private static FormatBundle requestRankedFormats(
-            Context ctx, String key, String videoId, boolean recordMiss) throws Exception {
+            Context ctx, String key, String videoId, boolean recordMiss, int quality) throws Exception {
         JSONObject payload = new JSONObject();
         JSONObject client = visionOsClient();
         String vd = getVisitorData();
@@ -633,15 +637,15 @@ final class YouTubeCanvasFetcher {
             }
         }
         List<YouTubeOfficialVideoScorer.StreamFormat> ranked =
-                YouTubeOfficialVideoScorer.rankStreams(formats, YouTubeCanvasCache.MAX_VIDEO);
-        if (ranked.isEmpty() && YouTubeOfficialVideoScorer.hasOnlyNonLandscapeStreams(formats, YouTubeCanvasCache.MAX_VIDEO)) {
+                YouTubeOfficialVideoScorer.rankStreams(formats, YouTubeCanvasCache.MAX_VIDEO, quality);
+        if (ranked.isEmpty() && YouTubeOfficialVideoScorer.hasOnlyNonLandscapeStreams(formats, YouTubeCanvasCache.MAX_VIDEO, quality)) {
             StringBuilder dims = new StringBuilder();
             int shown = 0;
             for (YouTubeOfficialVideoScorer.StreamFormat sf : formats) {
                 if (sf == null || !sf.url.startsWith("https://")) continue;
                 if (!sf.mimeType.toLowerCase(Locale.ROOT).startsWith("video/")) continue;
                 if (YouTubeOfficialVideoScorer.isAv1(sf)) continue;
-                if (YouTubeOfficialVideoScorer.streamTier(sf) < 0) continue;
+                if (YouTubeOfficialVideoScorer.streamTier(sf, quality) < 0) continue;
                 if (shown > 0) dims.append(',');
                 double rat = (sf.width > 0 && sf.height > 0) ? ((double) sf.width / (double) sf.height) : 0.0;
                 dims.append(sf.width).append('x').append(sf.height)
@@ -658,8 +662,9 @@ final class YouTubeCanvasFetcher {
     /** Returns 1 on HIT, 0 on cancel/temporary failure, -1 on permanent UNPLAYABLE/ERROR/aspect reject. */
     private static int fetchAndCacheBestStream(Context ctx, String key, String title, String artist,
                                                String videoId, String author, String verifiedTitle,
-                                               long token, boolean recordMiss, AttemptLog attempt) throws Exception {
-        FormatBundle bundle = requestRankedFormats(ctx, key, videoId, recordMiss);
+                                               long token, boolean recordMiss, int quality, boolean ytSync,
+                                               AttemptLog attempt) throws Exception {
+        FormatBundle bundle = requestRankedFormats(ctx, key, videoId, recordMiss, quality);
         if (bundle == null || bundle.tempError) {
             attempt.finish(ctx, "TEMP_PLAYER", bundle == null ? "null_bundle" : bundle.detail);
             return 0;
@@ -749,7 +754,7 @@ final class YouTubeCanvasFetcher {
                 refreshedPlayer = true;
                 invalidateVisitorData();
                 try {
-                    FormatBundle fresh = requestRankedFormats(ctx, key, videoId, false);
+                    FormatBundle fresh = requestRankedFormats(ctx, key, videoId, false, quality);
                     if (fresh != null && !fresh.tempError && !fresh.unplayable
                             && !fresh.aspectRejected && !fresh.ranked.isEmpty()) {
                         bundle = fresh;

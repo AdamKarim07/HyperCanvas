@@ -16,6 +16,9 @@ import java.util.regex.Pattern;
 final class YouTubeOfficialVideoScorer {
     static final double MIN_SCORE = 60.0;
     static final double EARLY_STOP_SCORE = 110.0;
+    static final int QUALITY_LIGHT = 0;    // 480p preferred
+    static final int QUALITY_BALANCED = 1; // 720p preferred
+    static final int QUALITY_BEST = 2;     // 1080p preferred
 
     private static final double MIN_LANDSCAPE_RATIO = 1.25; // allows classic 4:3 (1.33), blocks square/portrait
     private static final double MAX_LANDSCAPE_RATIO = 2.55;
@@ -48,7 +51,7 @@ final class YouTubeOfficialVideoScorer {
             "\\b(?:italia|espa[\\u00f1n]a|latam|latinoam[\\u00e9e]rica|brasil|brazil|france|deutschland|germany|japan|korea|india|m[\\u00e9e]xico|t[\\u00fcu]rkiye|turkey|polska|poland|malaysia|indonesia|philippines|singapore|thailand|vietnam|australia)\\b",
             RE_FLAGS);
     private static final Pattern OMV_TITLE = Pattern.compile(
-            "\\bofficial\\s*(?:(?:hd|4k|8k|remastered|restored)\\s+){0,2}(?:music\\s*)?video(?:\\s+(?:hd|4k|8k))?\\b|\\bofficial\\s*m/?v\\b|[\\(\\[]\\s*(?:official\\s*)?(?:(?:hd|4k|remastered)\\s+)?(?:music\\s*video|m/?v)(?:\\s+(?:hd|4k))?\\s*[\\)\\]]",
+            "\\bofficial\\s*(?:(?:hd|4k|8k|remastered|restored)\\s+){0,2}(?:music\\s*)?video(?:\\s+(?:hd|4k|8k))?\\b|\\bofficial\\s*m/?v\\b|[\\(\\[]\\s*(?:official\\s*)?(?:(?:hd|4k|remastered)\\s+)?(?:music\\s*video|m/?v)(?:\\s+(?:hd|4k))?\\s*[\\)\\]]|\\bv[\\u00edi]deo\\s*(?:musical\\s*)?oficial\\b|\\bclipe\\s*oficial\\b|\\bclip\\s*officiel\\b|\\boffizielles\\s*(?:musik)?video\\b|\\bvideo\\s*ufficiale\\b|\\bresmi\\s*klip\\b",
             RE_FLAGS);
     private static final Pattern OMV_EXPLICIT = Pattern.compile(
             "\\bofficial\\s*(?:(?:hd|4k|8k|remastered|restored)\\s+){0,2}music\\s*video(?:\\s+(?:hd|4k|8k))?\\b|\\bofficial\\s*m/?v\\b|[\\(\\[]\\s*(?:official\\s*)?(?:(?:hd|4k|remastered)\\s+)?m/?v\\s*[\\)\\]]",
@@ -77,6 +80,7 @@ final class YouTubeOfficialVideoScorer {
             {"promo", "\\bteaser\\b|\\btrailer\\b|\\bbehind\\s*the\\s*scenes\\b|\\bmaking\\s*of\\b|\\bdance\\s*practice\\b|\\bshorts?\\b|\\bvertical\\b|\\bpromo\\b|\\bsnippet\\b|\\bpreview\\b|\\bfull\\s+episode\\b"},
             {"audio_only", "\\bofficial\\s*audio\\b|[\\(\\[]\\s*(?:official\\s*)?audio\\s*[\\)\\]]|\\baudio\\s*only\\b"},
             {"animated", "\\b(?:official\\s+)?animated\\s+video\\b"},
+            {"unofficial", "\\bunofficial\\b"},
     };
 
     private static final Pattern[] BAD_TITLE_PATTERNS;
@@ -91,6 +95,7 @@ final class YouTubeOfficialVideoScorer {
             394, 395, 396, 397, 398, 399, 400, 401, 571, 694, 695, 696, 697, 698, 699, 700, 701, 702));
     private static final Set<Integer> VP9_ITAGS = new HashSet<>(Arrays.asList(
             242, 243, 244, 247, 248, 302, 303));
+    private static final Set<Integer> ITAGS_1080 = new HashSet<>(Arrays.asList(248, 303, 137, 299));
     private static final Set<Integer> ITAGS_720 = new HashSet<>(Arrays.asList(247, 302, 136, 298));
     private static final Set<Integer> ITAGS_480 = new HashSet<>(Arrays.asList(244, 135));
     private static final Set<Integer> ITAGS_360 = new HashSet<>(Arrays.asList(243, 134));
@@ -335,7 +340,7 @@ final class YouTubeOfficialVideoScorer {
         if (isBadChan) return ScoreResult.reject("rej:bad_chan");
 
         boolean isVevo = aNorm.endsWith("vevo");
-        boolean isOfficialPrimary = !primary.isEmpty() && isExactArtistChannel(aNorm, primary, true);
+        boolean isOfficialPrimary = !primary.isEmpty() && isPrimaryArtistChannel(author, aNorm, primary);
         boolean isOfficialSecondary = !isOfficialPrimary && matchesSecondaryArtist(aNorm, artists);
         boolean isCorpPromo = CORP_PROMO_CHANNEL.matcher(author).find();
         boolean isPublisher = !isOfficialPrimary && !isOfficialSecondary && !isCorpPromo
@@ -521,10 +526,15 @@ final class YouTubeOfficialVideoScorer {
     }
 
     private static String resLabel(StreamFormat f) {
+        if (isRes1080(f)) return "1080p";
         if (isRes720(f)) return "720p";
         if (isRes480(f)) return "480p";
         if (isRes360(f)) return "360p";
         return f.height + "p";
+    }
+
+    private static boolean isRes1080(StreamFormat f) {
+        return f.height == 1080 || (f.width >= 1880 && f.width <= 1960) || ITAGS_1080.contains(f.itag);
     }
 
     private static boolean isRes720(StreamFormat f) {
@@ -540,6 +550,10 @@ final class YouTubeOfficialVideoScorer {
     }
 
     static List<StreamFormat> rankStreams(List<StreamFormat> formats, long maxBytes) {
+        return rankStreams(formats, maxBytes, QUALITY_BALANCED);
+    }
+
+    static List<StreamFormat> rankStreams(List<StreamFormat> formats, long maxBytes, int quality) {
         List<StreamFormat> out = new ArrayList<>();
         if (formats == null) return out;
         for (StreamFormat f : formats) {
@@ -548,11 +562,11 @@ final class YouTubeOfficialVideoScorer {
             if (isAv1(f)) continue;
             if (!isLandscape(f)) continue;
             if (maxBytes > 0L && f.contentLength > maxBytes) continue;
-            if (streamTier(f) < 0) continue;
+            if (streamTier(f, quality) < 0) continue;
             out.add(f);
         }
         out.sort(Comparator
-                .comparingInt(YouTubeOfficialVideoScorer::streamTier)
+                .comparingInt((StreamFormat f) -> streamTier(f, quality))
                 .thenComparingInt(f -> f.contentLength > 0L ? 0 : 1)
                 .thenComparingLong(f -> f.contentLength > 0L ? f.contentLength : Long.MAX_VALUE)
                 .thenComparingInt(f -> f.bitrate));
@@ -560,6 +574,10 @@ final class YouTubeOfficialVideoScorer {
     }
 
     static boolean hasOnlyNonLandscapeStreams(List<StreamFormat> formats, long maxBytes) {
+        return hasOnlyNonLandscapeStreams(formats, maxBytes, QUALITY_BALANCED);
+    }
+
+    static boolean hasOnlyNonLandscapeStreams(List<StreamFormat> formats, long maxBytes, int quality) {
         if (formats == null || formats.isEmpty()) return false;
         boolean sawCandidate = false;
         for (StreamFormat f : formats) {
@@ -567,7 +585,7 @@ final class YouTubeOfficialVideoScorer {
             if (!f.mimeType.toLowerCase(Locale.ROOT).startsWith("video/")) continue;
             if (isAv1(f)) continue;
             if (maxBytes > 0L && f.contentLength > maxBytes) continue;
-            if (streamTier(f) < 0) continue;
+            if (streamTier(f, quality) < 0) continue;
             sawCandidate = true;
             if (isLandscape(f)) return false;
         }
@@ -575,8 +593,25 @@ final class YouTubeOfficialVideoScorer {
     }
 
     static int streamTier(StreamFormat f) {
+        return streamTier(f, QUALITY_BALANCED);
+    }
+
+    static int streamTier(StreamFormat f, int quality) {
         boolean vp9 = isVp9(f);
         boolean highFps = f.fps > 35;
+        if (quality == QUALITY_LIGHT) {
+            if (isRes480(f)) return vp9 ? 0 : 1;
+            if (isRes720(f)) return vp9 ? (highFps ? 3 : 2) : (highFps ? 5 : 4);
+            if (isRes360(f)) return vp9 ? 6 : 7;
+            return -1;
+        }
+        if (quality == QUALITY_BEST) {
+            if (isRes1080(f)) return vp9 ? (highFps ? 1 : 0) : (highFps ? 3 : 2);
+            if (isRes720(f)) return vp9 ? (highFps ? 5 : 4) : (highFps ? 7 : 6);
+            if (isRes480(f)) return vp9 ? 8 : 9;
+            if (isRes360(f)) return vp9 ? 10 : 11;
+            return -1;
+        }
         if (isRes720(f)) return vp9 ? (highFps ? 1 : 0) : (highFps ? 3 : 2);
         if (isRes480(f)) return vp9 ? 4 : 5;
         if (isRes360(f)) return vp9 ? 6 : 7;
@@ -589,6 +624,17 @@ final class YouTubeOfficialVideoScorer {
             return true;
         }
         return allowMusicSuffix && (aNorm.equals(artist + "music") || aNorm.equals(artist + "officialchannel"));
+    }
+
+    private static boolean isPrimaryArtistChannel(String rawAuthor, String aNorm, String primary) {
+        if (isExactArtistChannel(aNorm, primary, true)) return true;
+        if (rawAuthor != null && rawAuthor.toLowerCase(Locale.ROOT).contains(" and ")) {
+            for (String part : rawAuthor.split("(?i)\\s+and\\s+")) {
+                String pn = normalizeAlphaNum(part);
+                if (!pn.isEmpty() && isExactArtistChannel(pn, primary, true)) return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isExactArtistChannel(String aNorm, String artist, boolean allowMusicSuffix) {

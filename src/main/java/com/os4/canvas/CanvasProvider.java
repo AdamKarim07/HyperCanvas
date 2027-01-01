@@ -175,6 +175,8 @@ public final class CanvasProvider extends ContentProvider {
                     .putInt("canvasSource", Math.max(0, Math.min(2, data.getInt("canvasSource", prefs.getInt("canvasSource", 0)))))
                     .putInt("appleShape", Math.max(0, Math.min(2, data.getInt("appleShape", prefs.getInt("appleShape", 0)))))
                     .putInt("appleQuality", Math.max(0, Math.min(2, data.getInt("appleQuality", prefs.getInt("appleQuality", 1)))))
+                    .putInt("ytQuality", Math.max(0, Math.min(2, data.getInt("ytQuality", prefs.getInt("ytQuality", 1)))))
+                    .putInt("ytScale", data.getInt("ytScale", prefs.getInt("ytScale", 0)) == 1 ? 1 : 0)
                     .apply();
             }
             if (enabled()) { grantBridgeVisibility(ctx); ScopeRequester.request(); }
@@ -255,6 +257,8 @@ public final class CanvasProvider extends ContentProvider {
         int order = Math.max(0, Math.min(2, prefs.getInt("canvasSource", 0)));
         int shape = Math.max(0, Math.min(2, prefs.getInt("appleShape", 0)));
         int qual = Math.max(0, Math.min(2, prefs.getInt("appleQuality", 1)));
+        int ytQual = Math.max(0, Math.min(2, prefs.getInt("ytQuality", 1)));
+        int ytScale = prefs.getInt("ytScale", 0) == 1 ? 1 : 0;
         boolean spOn = prefs.getBoolean("spotifyEnabled", true);
         boolean spBlock = prefs.getBoolean("spotifyBlockInApp", true);
         boolean spPrefetch = prefs.getBoolean("spotifyPrefetch", false);
@@ -287,6 +291,8 @@ public final class CanvasProvider extends ContentProvider {
         out.putInt("canvasSource", order);
         out.putInt("appleShape", shape);
         out.putInt("appleQuality", qual);
+        out.putInt("ytQuality", ytQual);
+        out.putInt("ytScale", ytScale);
         out.putLong("setupGeneration", prefs.getLong("setupGeneration", 0L));
 
         if (host || own) {
@@ -377,7 +383,7 @@ public final class CanvasProvider extends ContentProvider {
                         }
                     } else if (p == 2) {
                         if (!hasYtMeta) continue;
-                        if (resolveYt(ctx, title, artist, dur, ytSync, out)) break;
+                        if (resolveYt(ctx, title, artist, dur, ytQual, ytSync, out)) break;
                     }
                 }
             }
@@ -385,7 +391,7 @@ public final class CanvasProvider extends ContentProvider {
         return out;
     }
 
-    private boolean resolveYt(Context c, String t, String a, long dur, boolean ytSync, Bundle out) {
+    private boolean resolveYt(Context c, String t, String a, long dur, int ytQual, boolean ytSync, Bundle out) {
         String k = YouTubeCanvasFetcher.findCachedKey(c, t, a);
         if (!k.isEmpty()) {
             YouTubeCanvasFetcher.cancelIfDifferent(t, a);
@@ -397,7 +403,7 @@ public final class CanvasProvider extends ContentProvider {
             recordPlayback(c, "YOUTUBE", k, YouTubeCanvasCache.file(c, k));
             return true;
         }
-        if (!YouTubeCanvasFetcher.isKnownMiss(c, t, a)) YouTubeCanvasFetcher.resolveAsync(c, t, a, dur);
+        if (!YouTubeCanvasFetcher.isKnownMiss(c, t, a)) YouTubeCanvasFetcher.resolveAsync(c, t, a, dur, ytQual, ytSync);
         else YouTubeCanvasFetcher.cancelIfDifferent(t, a);
         return false;
     }

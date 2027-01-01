@@ -193,6 +193,7 @@ final class YouTubeCanvasCache {
 
         try {
             parent.mkdirs();
+            purgeStaleTemps(parent, token);
             long hdrGot = fetchRangeWithRetry(streamUrl, userAgent, hdrFile, 0L, hdrEndByte, 0L,
                     hdrEndByte + 1L, active, expired, token, diag, new boolean[]{useRangeQuery});
             useRangeQuery = "RangeQry".equals(diag.mode);
@@ -663,6 +664,20 @@ final class YouTubeCanvasCache {
         for (File f : files) total += f.length();
         for (int i = 0; i < files.length && total > MAX_TOTAL; i++) {
             if (!files[i].equals(keep) && files[i].delete()) total -= files[i].length();
+        }
+    }
+
+    private static void purgeStaleTemps(File parent, long keepToken) {
+        if (parent == null || !parent.isDirectory()) return;
+        String keep = "." + keepToken + ".";
+        File[] files = parent.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            String n = f.getName();
+            if ((n.endsWith(".hdr") || n.endsWith(".trim") || n.endsWith(".part") || n.matches(".*\\.r[0-9]+$"))
+                    && !n.contains(keep)) {
+                f.delete();
+            }
         }
     }
 

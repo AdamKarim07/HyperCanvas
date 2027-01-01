@@ -105,6 +105,7 @@ final class CanvasBackground {
         return hostVideos;
     }
     private static volatile boolean spotifyAsCover, appleAsCover, ytAsCover, ytSyncEnabled = true, hostFullCover;
+    private static volatile int ytScale;
     private static volatile String ytSkips = "", ytKept = "";
     private static volatile long ytDurMs;
     private static volatile long spBasePosMs = -1L, spBaseElapsedMs, lastSeekAtMs;
@@ -253,6 +254,11 @@ final class CanvasBackground {
                 appleAsCover = config != null && config.getInt("styleApple") == 1;
                 ytAsCover = config != null && config.getInt("styleYouTube") == 1;
                 ytSyncEnabled = config == null || config.getBoolean("ytSync", true);
+                int nextYtScale = config == null ? 0 : config.getInt("ytScale", 0);
+                if (nextYtScale != ytScale) {
+                    ytScale = nextYtScale;
+                    main.post(() -> { placeLayer(); transform(); });
+                }
                 syncClockGlass();
                 keepCacheClient(enabled && interactive && locked);
                 if (!enabled || !interactive || !locked) {
@@ -621,7 +627,8 @@ final class CanvasBackground {
     }
     private static void placeLayer() {
         if (layer == null) return;
-        layer.place(band, videoH > videoW);
+        boolean fillTall = videoH > videoW || (ytScale == 1 && desired.startsWith(CanvasProvider.URI + "/yt/"));
+        layer.place(band, fillTall);
         grabBehind();
     }
     /** Which video the blur behind the band was taken from. */

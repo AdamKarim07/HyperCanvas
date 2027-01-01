@@ -45,6 +45,15 @@
     <string name="schema_yt_enable_summary">Fetch verified official music videos when higher-priority sources miss.</string>
     <string name="schema_yt_sync">Sync with playback &amp; SponsorBlock</string>
     <string name="schema_yt_sync_summary">Keeps YouTube video aligned with Spotify playback position and skips non-music intros.</string>
+    <string name="schema_yt_quality">Video quality</string>
+    <string name="schema_yt_quality_summary">Applies to new YouTube downloads. Higher quality uses more data.</string>
+    <string name="schema_yt_quality_light">Light (480p)</string>
+    <string name="schema_yt_quality_balanced">Balanced (720p)</string>
+    <string name="schema_yt_quality_best">Best (1080p)</string>
+    <string name="schema_yt_scale">Video scale</string>
+    <string name="schema_yt_scale_summary">Original keeps the standard frame; Fill expands vertically in cover mode.</string>
+    <string name="schema_yt_scale_original">Original (standard)</string>
+    <string name="schema_yt_scale_fill">Fill (vertical)</string>
     <string name="schema_yt_clear">Clear YouTube cache</string>
     <string name="schema_yt_clear_summary">Deletes only cached YouTube videos and lookup entries.</string>
     <string name="schema_cache_yt">Cached YouTube videos: %1$d</string>

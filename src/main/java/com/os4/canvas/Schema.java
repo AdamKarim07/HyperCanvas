@@ -64,6 +64,15 @@ final class Schema {
 
         // YouTube controls
         Bundle ytEnable = item(c, "switch", "ytEnabled", R.string.schema_yt_enable, R.string.schema_yt_enable_summary, "enabled");
+        Bundle ytQuality = item(c, "choice", "ytQuality", R.string.schema_yt_quality, R.string.schema_yt_quality_summary, "enabled", "ytEnabled");
+        ytQuality.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
+                c.getString(R.string.schema_yt_quality_light),
+                c.getString(R.string.schema_yt_quality_balanced),
+                c.getString(R.string.schema_yt_quality_best))));
+        Bundle ytScale = item(c, "choice", "ytScale", R.string.schema_yt_scale, R.string.schema_yt_scale_summary, "enabled", "ytEnabled");
+        ytScale.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
+                c.getString(R.string.schema_yt_scale_original),
+                c.getString(R.string.schema_yt_scale_fill))));
         Bundle ytSync = item(c, "switch", "ytSync", R.string.schema_yt_sync, R.string.schema_yt_sync_summary, "enabled", "ytEnabled");
         Bundle ytClear = action(c, "clearYouTubeCache", R.string.schema_yt_clear, R.string.schema_yt_clear_summary, "enabled");
 
@@ -111,11 +120,11 @@ final class Schema {
         // Sources tab: YouTube
         if (views) {
             groups.add(group(tSrc, c.getString(R.string.schema_section_youtube), youtubeCard(c, dark, ytCached, ytOn)));
-            if (videos) groups.add(group(tSrc, null, ytEnable, style(c, "styleYouTube", "ytEnabled"), ytSync, ytClear));
-            else groups.add(group(tSrc, null, ytEnable, ytSync, ytClear));
+            if (videos) groups.add(group(tSrc, null, ytEnable, style(c, "styleYouTube", "ytEnabled"), ytQuality, ytScale, ytSync, ytClear));
+            else groups.add(group(tSrc, null, ytEnable, ytQuality, ytScale, ytSync, ytClear));
         } else {
-            if (videos) groups.add(group(tSrc, c.getString(R.string.schema_section_youtube), ytEnable, style(c, "styleYouTube", "ytEnabled"), ytSync, ytClear));
-            else groups.add(group(tSrc, c.getString(R.string.schema_section_youtube), ytEnable, ytSync, ytClear));
+            if (videos) groups.add(group(tSrc, c.getString(R.string.schema_section_youtube), ytEnable, style(c, "styleYouTube", "ytEnabled"), ytQuality, ytScale, ytSync, ytClear));
+            else groups.add(group(tSrc, c.getString(R.string.schema_section_youtube), ytEnable, ytQuality, ytScale, ytSync, ytClear));
         }
 
         if (!videos) {
