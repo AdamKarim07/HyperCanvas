@@ -25,6 +25,7 @@ final class BandLayer extends FrameLayout {
     private static final long FRAME_STEP_MS = 33L; // ~30 fps cap to protect battery & SystemUI glass blur
     private static final long FLOW_MIX_MS = 1200L;
     private static final int DARK_LUMA_THRESHOLD = 28;
+    static final int MODE_FLUID = 0, MODE_STATIC = 1, MODE_OFF = 2;
 
     private static final String FLOW_AGSL =
             "uniform shader uArt;\n"
@@ -104,6 +105,7 @@ final class BandLayer extends FrameLayout {
 
     private RuntimeShader bgShader, topShader, bottomShader;
     private boolean agslReady;
+    private int mode = MODE_FLUID;
     private boolean paused;
     private boolean ticking;
     private boolean tickLogged;
@@ -165,6 +167,21 @@ final class BandLayer extends FrameLayout {
     }
 
     boolean isBandActive() { return band != null; }
+
+    void setMode(int value) {
+        int next = Math.max(MODE_FLUID, Math.min(MODE_OFF, value));
+        if (mode == next) return;
+        mode = next;
+        if (mode != MODE_FLUID && frameNext != null) {
+            frame = frameNext;
+            frameNext = null;
+            mixStartMs = 0L;
+            mixVal = 0f;
+        }
+        shade();
+        syncAnimation();
+        invalidate();
+    }
 
     void setPaused(boolean value) {
         if (paused == value) return;
@@ -232,7 +249,7 @@ final class BandLayer extends FrameLayout {
         }
         small.setPixels(pixels, 0, w, 0, 0, w, h);
         Bitmap nextFrame = Bitmap.createScaledBitmap(small, w * 5, h * 5, true);
-        if (frame == null || !agslReady) {
+        if (frame == null || !agslReady || mode != MODE_FLUID) {
             frame = nextFrame;
             frameNext = null;
             mixStartMs = 0L;
@@ -268,7 +285,13 @@ final class BandLayer extends FrameLayout {
         int w = getWidth(), h = getHeight();
         if (band == null || frame == null || w <= 0 || h <= 0) return;
         int f = Math.max(1, effFeather);
-        if (agslReady && bgShader != null && topShader != null && bottomShader != null) {
+        if (mode == MODE_OFF) {
+            bgPaint.setShader(null);
+            top.setShader(null);
+            bottom.setShader(null);
+            return;
+        }
+        if (mode == MODE_FLUID && agslReady && bgShader != null && topShader != null && bottomShader != null) {
             Bitmap target = frameNext != null ? frameNext : frame;
             BitmapShader art = new BitmapShader(frame, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR);
             BitmapShader artTo = target == frame ? art
@@ -317,7 +340,7 @@ final class BandLayer extends FrameLayout {
     }
 
     private boolean shouldAnimate() {
-        return agslReady && !paused && band != null && frame != null
+        return mode == MODE_FLUID && agslReady && !paused && band != null && frame != null
                 && isAttachedToWindow() && getVisibility() == VISIBLE && getWindowVisibility() == VISIBLE;
     }
 
@@ -382,8 +405,8 @@ final class BandLayer extends FrameLayout {
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
-        if (band == null || frame == null) { super.dispatchDraw(canvas); return; }
-        if (agslReady && bgPaint.getShader() != null) {
+        if (band == null || frame == null || mode == MODE_OFF) { super.dispatchDraw(canvas); return; }
+        if (mode == MODE_FLUID && agslReady && bgPaint.getShader() != null) {
             int w = getWidth(), h = getHeight();
             if (rect.top > 0) canvas.drawRect(0, 0, w, Math.min(h, rect.top + 1), bgPaint);
             if (rect.bottom < h) canvas.drawRect(0, Math.max(0, rect.bottom - 1), w, h, bgPaint);

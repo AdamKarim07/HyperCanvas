@@ -35,6 +35,11 @@ final class Schema {
         renderer.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
                 c.getString(R.string.schema_renderer_texture), c.getString(R.string.schema_renderer_gles))));
         Bundle glass = item(c, "switch", "clockGlass", R.string.schema_clock_glass, R.string.schema_clock_glass_summary, "enabled", "renderer=0");
+        Bundle bandMode = item(c, "choice", "bandMode", R.string.schema_band_mode, R.string.schema_band_mode_summary, "enabled");
+        bandMode.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
+                c.getString(R.string.schema_band_mode_fluid),
+                c.getString(R.string.schema_band_mode_static),
+                c.getString(R.string.schema_band_mode_off))));
 
         Bundle source = item(c, "choice", "canvasSource", R.string.schema_source, R.string.schema_source_summary, "enabled");
         source.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
@@ -97,7 +102,7 @@ final class Schema {
         groups.add(group(tDisp, null, renderer));
         groups.add(group(tDisp, null,
                 item(c, "switch", "showInPill", R.string.schema_show_in_pill, R.string.schema_show_in_pill_summary, "enabled"),
-                glass));
+                glass, bandMode));
 
         // Sources tab: Priority
         groups.add(group(tSrc, c.getString(R.string.schema_section_priority), source));

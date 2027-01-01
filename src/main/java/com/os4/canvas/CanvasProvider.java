@@ -178,6 +178,7 @@ public final class CanvasProvider extends ContentProvider {
                     .putInt("spotifyScale", data.getInt("spotifyScale", prefs.getInt("spotifyScale", 0)) == 1 ? 1 : 0)
                     .putInt("ytQuality", Math.max(0, Math.min(2, data.getInt("ytQuality", prefs.getInt("ytQuality", 1)))))
                     .putInt("ytScale", Math.max(0, Math.min(2, data.getInt("ytScale", prefs.getInt("ytScale", 0)))))
+                    .putInt("bandMode", Math.max(0, Math.min(2, data.getInt("bandMode", prefs.getInt("bandMode", 0)))))
                     .apply();
             }
             if (enabled()) { grantBridgeVisibility(ctx); ScopeRequester.request(); }
@@ -261,6 +262,7 @@ public final class CanvasProvider extends ContentProvider {
         int spScale = prefs.getInt("spotifyScale", 0) == 1 ? 1 : 0;
         int ytQual = Math.max(0, Math.min(2, prefs.getInt("ytQuality", 1)));
         int ytScale = Math.max(0, Math.min(2, prefs.getInt("ytScale", 0)));
+        int bandMode = Math.max(0, Math.min(2, prefs.getInt("bandMode", 0)));
         boolean spOn = prefs.getBoolean("spotifyEnabled", true);
         boolean spBlock = prefs.getBoolean("spotifyBlockInApp", true);
         boolean spPrefetch = prefs.getBoolean("spotifyPrefetch", false);
@@ -299,6 +301,7 @@ public final class CanvasProvider extends ContentProvider {
         out.putInt("spotifyScale", spScale);
         out.putInt("ytQuality", ytQual);
         out.putInt("ytScale", ytScale);
+        out.putInt("bandMode", bandMode);
         out.putLong("setupGeneration", prefs.getLong("setupGeneration", 0L));
 
         if (host || own) {

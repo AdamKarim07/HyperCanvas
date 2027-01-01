@@ -105,7 +105,7 @@ final class CanvasBackground {
         return hostVideos;
     }
     private static volatile boolean spotifyAsCover, appleAsCover, ytAsCover, ytSyncEnabled = true, hostFullCover;
-    private static volatile int spotifyScale, ytScale;
+    private static volatile int spotifyScale, ytScale, bandMode;
     private static volatile String ytSkips = "", ytKept = "";
     private static volatile long ytDurMs;
     private static volatile long spBasePosMs = -1L, spBaseElapsedMs, lastSeekAtMs;
@@ -256,9 +256,11 @@ final class CanvasBackground {
                 ytSyncEnabled = config == null || config.getBoolean("ytSync", true);
                 int nextSpScale = config == null ? 0 : config.getInt("spotifyScale", 0);
                 int nextYtScale = config == null ? 0 : config.getInt("ytScale", 0);
-                if (nextSpScale != spotifyScale || nextYtScale != ytScale) {
+                int nextBandMode = config == null ? 0 : config.getInt("bandMode", 0);
+                if (nextSpScale != spotifyScale || nextYtScale != ytScale || nextBandMode != bandMode) {
                     spotifyScale = nextSpScale;
                     ytScale = nextYtScale;
+                    bandMode = nextBandMode;
                     main.post(() -> { placeLayer(); transform(); effects(); });
                 }
                 syncClockGlass();
@@ -495,7 +497,7 @@ final class CanvasBackground {
                     // taking the frozen frame out here left a null child in that walk and
                     // crashed SystemUI. It goes after this frame instead.
                     if (texture == created && thawPending) main.post(() -> { if (texture == created) finishThaw(); });
-                    if (texture == created && band != null && (behindOf != generation || (behindRetries > 0 && SystemClock.uptimeMillis() >= behindRetryAt))) main.post(CanvasBackground::grabBehind);
+                    if (texture == created && band != null && bandMode != BandLayer.MODE_OFF && (behindOf != generation || (behindRetries > 0 && SystemClock.uptimeMillis() >= behindRetryAt))) main.post(CanvasBackground::grabBehind);
                 }
             });
         }
@@ -638,8 +640,9 @@ final class CanvasBackground {
         boolean fullScreen = (isYt && ytScale == 2) || (!isYt && !isApple && spotifyScale == 1);
         boolean fullWidth = isYt && ytScale == 0;
         int[] effectiveBand = fullScreen ? null : band;
+        layer.setMode(bandMode);
         layer.place(effectiveBand, videoH > videoW, fullWidth, videoW, videoH);
-        if (effectiveBand != null) grabBehind();
+        if (effectiveBand != null && bandMode != BandLayer.MODE_OFF) grabBehind();
     }
     /** Which video the blur behind the band was taken from, plus dark-frame retry state. */
     private static long behindOf = -1L;

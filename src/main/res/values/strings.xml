@@ -33,6 +33,11 @@
     <string name="schema_spotify_scale_summary">Standard fits the cover band; Fill expands across the full lock screen.</string>
     <string name="schema_spotify_scale_standard">Standard (cover)</string>
     <string name="schema_spotify_scale_fill">Fill (full screen)</string>
+    <string name="schema_band_mode">Band background</string>
+    <string name="schema_band_mode_summary">Controls the blurred area above and below the video in band mode.</string>
+    <string name="schema_band_mode_fluid">Fluid (animated)</string>
+    <string name="schema_band_mode_static">Static blur</string>
+    <string name="schema_band_mode_off">Off (video only)</string>
     <string name="schema_spotify_clear">Clear Spotify cache</string>
     <string name="schema_spotify_clear_summary">Deletes only cached Spotify Canvas videos.</string>
     <string name="schema_apple_summary">Animated album artwork fetched from Apple Music.</string>
