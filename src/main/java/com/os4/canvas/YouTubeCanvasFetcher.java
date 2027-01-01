@@ -322,7 +322,7 @@ final class YouTubeCanvasFetcher {
         final Context appCtx = context.getApplicationContext();
         sbExecutor.execute(() -> {
             try {
-                SbResult sb = ytSync ? fetchSponsorBlockSkips(videoId) : new SbResult(false, new ArrayList<>(), 0L);
+                SbResult sb = fetchSponsorBlockSkips(videoId);
                 if (sb.conclusive) {
                     String encoded = YouTubeSyncMap.formatRanges(sb.skips);
                     YouTubeLookupStore.updateSync(appCtx, key, encoded, sb.origDurMs);
@@ -689,7 +689,7 @@ final class YouTubeCanvasFetcher {
             attempt.finish(ctx, "CANCEL", "gen_changed");
             return 0;
         }
-        SbResult sb = fetchSponsorBlockSkips(videoId);
+        SbResult sb = ytSync ? fetchSponsorBlockSkips(videoId) : new SbResult(false, new ArrayList<>(), 0L);
         String skipsEncoded = YouTubeSyncMap.formatRanges(sb.skips);
         long durMs = bundle.origDurMs > 0L ? bundle.origDurMs : sb.origDurMs;
 
