@@ -37,31 +37,34 @@ final class BandLayer extends FrameLayout {
             + "  float c = cos(ang);\n"
             + "  float s = sin(ang);\n"
             + "  float2 p = uv - 0.5;\n"
-            + "  p = float2(p.x * c - p.y * s, p.x * s + p.y * c) / zoom + 0.5 + off;\n"
-            + "  return clamp(p, float2(0.01), float2(0.99));\n"
+            + "  return float2(p.x * c - p.y * s, p.x * s + p.y * c) / zoom + 0.5 + off;\n"
             + "}\n"
             + "half4 main(float2 fragCoord) {\n"
             + "  float2 uv = fragCoord / max(uRes, float2(1.0));\n"
             + "  float t = uTime;\n"
             + "  float2 p = uv * 2.0 - 1.0;\n"
-            + "  float w1 = sin(p.y * 2.4 + t * 0.65 + 1.2 * p.x);\n"
-            + "  float w2 = cos(p.x * 2.7 - t * 0.55 + 1.1 * p.y);\n"
-            + "  float2 q = clamp(uv + float2(w1, w2) * 0.13, float2(0.01), float2(0.99));\n"
-            + "  float a0 = t * 0.16;\n"
-            + "  float a1 = -t * 0.22 + 1.1;\n"
-            + "  float a2 = t * 0.14 + 2.4;\n"
-            + "  float2 off1 = float2(sin(t * 0.36) * 0.12, cos(t * 0.31) * 0.12);\n"
-            + "  float2 off2 = float2(cos(t * 0.28) * 0.14, sin(t * 0.34) * 0.14);\n"
+            + "  float w1 = sin(p.y * 2.4 + t * 0.55 + 1.2 * p.x);\n"
+            + "  float w2 = cos(p.x * 2.7 - t * 0.48 + 1.1 * p.y);\n"
+            + "  float2 q = uv + float2(w1, w2) * 0.14;\n"
+            + "  float a0 = t * 0.14;\n"
+            + "  float a1 = -t * 0.19 + 1.1;\n"
+            + "  float a2 = t * 0.11 + 2.4;\n"
+            + "  float2 off1 = float2(sin(t * 0.30) * 0.18, cos(t * 0.26) * 0.18);\n"
+            + "  float2 off2 = float2(cos(t * 0.23) * 0.20, sin(t * 0.29) * 0.20);\n"
             + "  half3 l0 = uArt.eval(layerUv(q, a0, 1.08, float2(0.0)) * uArtSize).rgb;\n"
-            + "  half3 l1 = uArt.eval(layerUv(q, a1, 1.65, off1) * uArtSize).rgb;\n"
-            + "  half3 l2 = uArt.eval(layerUv(q, a2, 2.05, off2) * uArtSize).rgb;\n"
-            + "  float s1 = sin(dot(uv, float2(2.4, 1.5)) * 3.14159 + t * 0.35 + w1 * 1.4);\n"
+            + "  half3 l1 = uArt.eval(layerUv(q, a1, 1.55, off1) * uArtSize).rgb;\n"
+            + "  half3 l2 = uArt.eval(layerUv(q, a2, 1.95, off2) * uArtSize).rgb;\n"
+            + "  float s1 = sin(dot(uv, float2(2.4, 1.5)) * 3.14159 + t * 0.32 + w1 * 1.4);\n"
             + "  float b1 = 0.28 + 0.24 * (0.5 + 0.5 * s1);\n"
-            + "  float b2 = 0.18 + 0.18 * (0.5 + 0.5 * cos(dot(uv, float2(-1.4, 2.7)) * 3.14159 - t * 0.30 + w2 * 1.4));\n"
+            + "  float b2 = 0.18 + 0.18 * (0.5 + 0.5 * cos(dot(uv, float2(-1.4, 2.7)) * 3.14159 - t * 0.28 + w2 * 1.4));\n"
             + "  half3 c = mix(mix(l0, l1, half(b1)), l2, half(b2));\n"
             + "  half lum = dot(c, half3(0.2126, 0.7152, 0.0722));\n"
-            + "  c = mix(half3(lum), c, half(1.22));\n"
-            + "  c *= half(0.90 + 0.12 * (0.5 + 0.5 * s1));\n"
+            + "  c = mix(half3(lum), c, half(1.28));\n"
+            + "  float sweep = fract(t * 0.055) * 1.6 - 0.3;\n"
+            + "  float line = uv.y - (sweep + (uv.x - 0.5) * 0.32);\n"
+            + "  float halo = exp(-line * line * 7.5);\n"
+            + "  half3 lit = mix(c, half3(1.0), half(0.32));\n"
+            + "  c = c * half(0.86 + 0.24 * (0.5 + 0.5 * s1)) + lit * half(halo * 0.085);\n"
             + "  float n = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));\n"
             + "  c = clamp(c + half((n - 0.5) / 255.0), half3(0.0), half3(1.0));\n"
             + "  float a = 1.0;\n"
@@ -89,6 +92,7 @@ final class BandLayer extends FrameLayout {
     private boolean agslReady;
     private boolean paused;
     private boolean ticking;
+    private boolean tickLogged;
     private float animTime;
     private long lastTickMs;
 
@@ -102,6 +106,11 @@ final class BandLayer extends FrameLayout {
                 animTime += dt;
             }
             lastTickMs = now;
+            if (!tickLogged) {
+                tickLogged = true;
+                android.util.Log.i("MCCanvas", "BandLayer animating " + getWidth() + "x" + getHeight()
+                        + " art=" + frame.getWidth() + "x" + frame.getHeight());
+            }
             updateShaderTime();
             invalidate();
             scheduleTick();
@@ -165,19 +174,31 @@ final class BandLayer extends FrameLayout {
         invalidate();
     }
 
-    /** A small frame of the video; blurred and dimmed here, it drives the fluid background behind the band. */
+    /** Lightly blurs and contrast-enhances a small video frame so color pockets stay distinct for fluid flow. */
     void behind(Bitmap small) {
         int w = small.getWidth(), h = small.getHeight();
         int[] pixels = new int[w * h], pass = new int[w * h];
         small.getPixels(pixels, 0, w, 0, 0, w, h);
-        for (int i = 0; i < 3; i++) {
-            box(pixels, pass, w, h, 1, w);
-            box(pass, pixels, h, w, w, 1);
+        int radius = Math.max(1, Math.min(2, Math.min(w, h) / 14));
+        for (int i = 0; i < 2; i++) {
+            box(pixels, pass, w, h, 1, w, radius);
+            box(pass, pixels, h, w, w, 1, radius);
         }
+        long sr = 0, sg = 0, sb = 0;
+        for (int c : pixels) {
+            sr += (c >> 16) & 255;
+            sg += (c >> 8) & 255;
+            sb += c & 255;
+        }
+        int mr = (int) (sr / Math.max(1, pixels.length));
+        int mg = (int) (sg / Math.max(1, pixels.length));
+        int mb = (int) (sb / Math.max(1, pixels.length));
         for (int i = 0; i < pixels.length; i++) {
             int c = pixels[i];
-            pixels[i] = 0xFF000000 | (((c >> 16 & 255) * 235 >> 8) << 16) | (((c >> 8 & 255) * 235 >> 8) << 8)
-                    | ((c & 255) * 235 >> 8);
+            int r = Math.max(0, Math.min(255, mr + (((c >> 16 & 255) - mr) * 3 >> 1)));
+            int g = Math.max(0, Math.min(255, mg + (((c >> 8 & 255) - mg) * 3 >> 1)));
+            int b = Math.max(0, Math.min(255, mb + (((c & 255) - mb) * 3 >> 1)));
+            pixels[i] = 0xFF000000 | ((r * 225 >> 8) << 16) | ((g * 225 >> 8) << 8) | (b * 225 >> 8);
         }
         small.setPixels(pixels, 0, w, 0, 0, w, h);
         frame = Bitmap.createScaledBitmap(small, w * 5, h * 5, true);
@@ -186,9 +207,9 @@ final class BandLayer extends FrameLayout {
         invalidate();
     }
 
-    /** One box blur of radius 4 along lines of [length] pixels [step] apart. */
-    private static void box(int[] from, int[] to, int length, int lines, int step, int next) {
-        final int r = 4;
+    /** One box blur of radius [r] along lines of [length] pixels [step] apart. */
+    private static void box(int[] from, int[] to, int length, int lines, int step, int next, int r) {
+        int n = 2 * r + 1;
         for (int line = 0; line < lines; line++) {
             for (int i = 0; i < length; i++) {
                 int red = 0, green = 0, blue = 0;
@@ -196,7 +217,6 @@ final class BandLayer extends FrameLayout {
                     int c = from[line * next + Math.max(0, Math.min(length - 1, i + k)) * step];
                     red += c >> 16 & 255; green += c >> 8 & 255; blue += c & 255;
                 }
-                int n = 2 * r + 1;
                 to[line * next + i * step] = 0xFF000000 | red / n << 16 | green / n << 8 | blue / n;
             }
         }
@@ -207,7 +227,7 @@ final class BandLayer extends FrameLayout {
         if (band == null || frame == null || w <= 0 || h <= 0) return;
         int f = Math.max(1, effFeather);
         if (agslReady && bgShader != null && topShader != null && bottomShader != null) {
-            BitmapShader art = new BitmapShader(frame, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            BitmapShader art = new BitmapShader(frame, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR);
             for (RuntimeShader s : new RuntimeShader[]{bgShader, topShader, bottomShader}) {
                 s.setInputShader("uArt", art);
                 s.setFloatUniform("uRes", (float) w, (float) h);
