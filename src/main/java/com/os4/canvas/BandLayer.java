@@ -44,24 +44,24 @@ final class BandLayer extends FrameLayout {
             + "  float2 uv = fragCoord / max(uRes, float2(1.0));\n"
             + "  float t = uTime;\n"
             + "  float2 p = uv * 2.0 - 1.0;\n"
-            + "  float w1 = sin(p.y * 2.4 + t * 0.23 + 1.2 * p.x);\n"
-            + "  float w2 = cos(p.x * 2.7 - t * 0.19 + 1.1 * p.y);\n"
-            + "  float2 q = clamp(uv + float2(w1, w2) * 0.09, float2(0.01), float2(0.99));\n"
-            + "  float a0 = t * 0.055;\n"
-            + "  float a1 = -t * 0.075 + 1.1;\n"
-            + "  float a2 = t * 0.045 + 2.4;\n"
-            + "  float2 off1 = float2(sin(t * 0.13) * 0.08, cos(t * 0.11) * 0.08);\n"
-            + "  float2 off2 = float2(cos(t * 0.09) * 0.09, sin(t * 0.12) * 0.09);\n"
-            + "  half3 l0 = uArt.eval(layerUv(q, a0, 1.06, float2(0.0)) * uArtSize).rgb;\n"
+            + "  float w1 = sin(p.y * 2.4 + t * 0.65 + 1.2 * p.x);\n"
+            + "  float w2 = cos(p.x * 2.7 - t * 0.55 + 1.1 * p.y);\n"
+            + "  float2 q = clamp(uv + float2(w1, w2) * 0.13, float2(0.01), float2(0.99));\n"
+            + "  float a0 = t * 0.16;\n"
+            + "  float a1 = -t * 0.22 + 1.1;\n"
+            + "  float a2 = t * 0.14 + 2.4;\n"
+            + "  float2 off1 = float2(sin(t * 0.36) * 0.12, cos(t * 0.31) * 0.12);\n"
+            + "  float2 off2 = float2(cos(t * 0.28) * 0.14, sin(t * 0.34) * 0.14);\n"
+            + "  half3 l0 = uArt.eval(layerUv(q, a0, 1.08, float2(0.0)) * uArtSize).rgb;\n"
             + "  half3 l1 = uArt.eval(layerUv(q, a1, 1.65, off1) * uArtSize).rgb;\n"
             + "  half3 l2 = uArt.eval(layerUv(q, a2, 2.05, off2) * uArtSize).rgb;\n"
-            + "  float s1 = sin(dot(uv, float2(2.4, 1.5)) * 3.14159 + t * 0.12 + w1 * 1.4);\n"
-            + "  float b1 = 0.24 + 0.20 * (0.5 + 0.5 * s1);\n"
-            + "  float b2 = 0.14 + 0.14 * (0.5 + 0.5 * cos(dot(uv, float2(-1.4, 2.7)) * 3.14159 - t * 0.10 + w2 * 1.4));\n"
+            + "  float s1 = sin(dot(uv, float2(2.4, 1.5)) * 3.14159 + t * 0.35 + w1 * 1.4);\n"
+            + "  float b1 = 0.28 + 0.24 * (0.5 + 0.5 * s1);\n"
+            + "  float b2 = 0.18 + 0.18 * (0.5 + 0.5 * cos(dot(uv, float2(-1.4, 2.7)) * 3.14159 - t * 0.30 + w2 * 1.4));\n"
             + "  half3 c = mix(mix(l0, l1, half(b1)), l2, half(b2));\n"
             + "  half lum = dot(c, half3(0.2126, 0.7152, 0.0722));\n"
-            + "  c = mix(half3(lum), c, half(1.12));\n"
-            + "  c *= half(0.94 + 0.06 * (0.5 + 0.5 * s1));\n"
+            + "  c = mix(half3(lum), c, half(1.22));\n"
+            + "  c *= half(0.90 + 0.12 * (0.5 + 0.5 * s1));\n"
             + "  float n = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));\n"
             + "  c = clamp(c + half((n - 0.5) / 255.0), half3(0.0), half3(1.0));\n"
             + "  float a = 1.0;\n"
@@ -110,6 +110,7 @@ final class BandLayer extends FrameLayout {
 
     BandLayer(Context context) {
         super(context);
+        setWillNotDraw(false);
         try {
             bgShader = new RuntimeShader(FLOW_AGSL);
             topShader = new RuntimeShader(FLOW_AGSL);
@@ -118,7 +119,9 @@ final class BandLayer extends FrameLayout {
             topShader.setFloatUniform("uMode", 1f);
             bottomShader.setFloatUniform("uMode", 2f);
             agslReady = true;
-        } catch (Throwable ignored) {
+            android.util.Log.i("MCCanvas", "BandLayer AGSL ready");
+        } catch (Throwable t) {
+            android.util.Log.w("MCCanvas", "BandLayer AGSL unavailable", t);
             agslReady = false;
             bgShader = null;
             topShader = null;
@@ -235,6 +238,9 @@ final class BandLayer extends FrameLayout {
         bgShader.setFloatUniform("uTime", animTime);
         topShader.setFloatUniform("uTime", animTime);
         bottomShader.setFloatUniform("uTime", animTime);
+        bgPaint.setShader(bgShader);
+        top.setShader(topShader);
+        bottom.setShader(bottomShader);
     }
 
     private boolean shouldAnimate() {
