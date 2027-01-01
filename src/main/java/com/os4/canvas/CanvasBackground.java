@@ -187,8 +187,8 @@ final class CanvasBackground {
                 if (drift > 180L) { reason = "POST_START"; kind = "POST_START"; }
             } else if (drift > 1500L && now - lastSeekAtMs >= 600L) {
                 fineSeekCount = 0; reason = ">1500";
-            } else if (drift > 350L && now - lastSeekAtMs >= 4000L && fineSeekCount < 2) {
-                fineSeekCount++; reason = ">350";
+            } else if (drift > 650L && now - lastSeekAtMs >= 5000L && fineSeekCount < 2) {
+                fineSeekCount++; reason = ">650";
             }
             if (!reason.isEmpty()) {
                 float spd = spSpeed > 0f ? spSpeed : 1f;
@@ -309,6 +309,10 @@ final class CanvasBackground {
                         spPlaying = false;
                     }
                     watch(selected);
+                    if (layer != null) {
+                        final boolean pauseFlow = !wantedPlaying || !presentationVisible || bouncerVisible || frozenInAod;
+                        main.post(() -> { if (layer != null) layer.setPaused(pauseFlow); });
+                    }
                     if (player != null && firstFrame) {
                         if (wantedPlaying && presentationVisible && !bouncerVisible && !frozenInAod && waitingTrack.isEmpty() && !player.isPlaying()) player.start();
                         else if ((!wantedPlaying || !presentationVisible || bouncerVisible || frozenInAod) && player.isPlaying()) player.pause();

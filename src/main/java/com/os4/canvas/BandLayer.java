@@ -10,17 +10,73 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
+import android.os.SystemClock;
+import android.view.View;
 import android.widget.FrameLayout;
 
 /**
- * The video's layer. Over HMC-E's full screen cover the video sits in the cover's band on a blur of
- * its own first frame (the cover's picture behind it was another picture). The band's edges are
- * that blur drawn back over the video, fading: no offscreen buffer for every video frame.
+ * The video's layer. Over HMC-E's full screen cover the video sits in the cover's band on a
+ * slow fluid-drifting blur of its own first frame (inspired by HMC-E WallpaperGlow), with
+ * synchronized feathered top/bottom edges.
  */
 final class BandLayer extends FrameLayout {
-    private final Paint top = new Paint(Paint.FILTER_BITMAP_FLAG), bottom = new Paint(Paint.FILTER_BITMAP_FLAG),
-            stretch = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private static final long FRAME_STEP_MS = 33L; // ~30 fps cap to protect battery & SystemUI glass blur
+
+    private static final String FLOW_AGSL =
+            "uniform shader uArt;\n"
+            + "uniform float2 uRes;\n"
+            + "uniform float2 uArtSize;\n"
+            + "uniform float uTime;\n"
+            + "uniform float uRectTop;\n"
+            + "uniform float uRectBottom;\n"
+            + "uniform float uFeather;\n"
+            + "uniform float uMode;\n"
+            + "float2 layerUv(float2 uv, float ang, float zoom, float2 off) {\n"
+            + "  float c = cos(ang);\n"
+            + "  float s = sin(ang);\n"
+            + "  float2 p = uv - 0.5;\n"
+            + "  p = float2(p.x * c - p.y * s, p.x * s + p.y * c) / zoom + 0.5 + off;\n"
+            + "  return clamp(p, float2(0.01), float2(0.99));\n"
+            + "}\n"
+            + "half4 main(float2 fragCoord) {\n"
+            + "  float2 uv = fragCoord / max(uRes, float2(1.0));\n"
+            + "  float t = uTime;\n"
+            + "  float2 p = uv * 2.0 - 1.0;\n"
+            + "  float w1 = sin(p.y * 2.4 + t * 0.23 + 1.2 * p.x);\n"
+            + "  float w2 = cos(p.x * 2.7 - t * 0.19 + 1.1 * p.y);\n"
+            + "  float2 q = clamp(uv + float2(w1, w2) * 0.09, float2(0.01), float2(0.99));\n"
+            + "  float a0 = t * 0.055;\n"
+            + "  float a1 = -t * 0.075 + 1.1;\n"
+            + "  float a2 = t * 0.045 + 2.4;\n"
+            + "  float2 off1 = float2(sin(t * 0.13) * 0.08, cos(t * 0.11) * 0.08);\n"
+            + "  float2 off2 = float2(cos(t * 0.09) * 0.09, sin(t * 0.12) * 0.09);\n"
+            + "  half3 l0 = uArt.eval(layerUv(q, a0, 1.06, float2(0.0)) * uArtSize).rgb;\n"
+            + "  half3 l1 = uArt.eval(layerUv(q, a1, 1.65, off1) * uArtSize).rgb;\n"
+            + "  half3 l2 = uArt.eval(layerUv(q, a2, 2.05, off2) * uArtSize).rgb;\n"
+            + "  float s1 = sin(dot(uv, float2(2.4, 1.5)) * 3.14159 + t * 0.12 + w1 * 1.4);\n"
+            + "  float b1 = 0.24 + 0.20 * (0.5 + 0.5 * s1);\n"
+            + "  float b2 = 0.14 + 0.14 * (0.5 + 0.5 * cos(dot(uv, float2(-1.4, 2.7)) * 3.14159 - t * 0.10 + w2 * 1.4));\n"
+            + "  half3 c = mix(mix(l0, l1, half(b1)), l2, half(b2));\n"
+            + "  half lum = dot(c, half3(0.2126, 0.7152, 0.0722));\n"
+            + "  c = mix(half3(lum), c, half(1.12));\n"
+            + "  c *= half(0.94 + 0.06 * (0.5 + 0.5 * s1));\n"
+            + "  float n = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));\n"
+            + "  c = clamp(c + half((n - 0.5) / 255.0), half3(0.0), half3(1.0));\n"
+            + "  float a = 1.0;\n"
+            + "  if (uMode > 0.5 && uMode < 1.5) {\n"
+            + "    a = 1.0 - smoothstep(uRectTop, uRectTop + max(1.0, uFeather), fragCoord.y);\n"
+            + "  } else if (uMode > 1.5) {\n"
+            + "    a = smoothstep(uRectBottom - max(1.0, uFeather), uRectBottom, fragCoord.y);\n"
+            + "  }\n"
+            + "  return half4(c * half(a), half(a));\n"
+            + "}\n";
+
+    private final Paint bgPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint top = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint bottom = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint stretch = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect rect = new Rect();
     private int[] band;
     private boolean tall;
@@ -29,16 +85,54 @@ final class BandLayer extends FrameLayout {
     private int feather, effFeather;
     private Bitmap frame;
 
+    private RuntimeShader bgShader, topShader, bottomShader;
+    private boolean agslReady;
+    private boolean paused;
+    private boolean ticking;
+    private float animTime;
+    private long lastTickMs;
+
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() {
+            ticking = false;
+            if (!shouldAnimate()) return;
+            long now = SystemClock.uptimeMillis();
+            if (lastTickMs > 0L) {
+                float dt = Math.min(0.1f, (now - lastTickMs) / 1000f);
+                animTime += dt;
+            }
+            lastTickMs = now;
+            updateShaderTime();
+            invalidate();
+            scheduleTick();
+        }
+    };
+
     BandLayer(Context context) {
         super(context);
+        try {
+            bgShader = new RuntimeShader(FLOW_AGSL);
+            topShader = new RuntimeShader(FLOW_AGSL);
+            bottomShader = new RuntimeShader(FLOW_AGSL);
+            bgShader.setFloatUniform("uMode", 0f);
+            topShader.setFloatUniform("uMode", 1f);
+            bottomShader.setFloatUniform("uMode", 2f);
+            agslReady = true;
+        } catch (Throwable ignored) {
+            agslReady = false;
+            bgShader = null;
+            topShader = null;
+            bottomShader = null;
+        }
     }
 
-    /**
-     * band: left, top, side, feather in screen pixels; null is the whole screen. A tall video
-     * (a Canvas) has picture to spare, so it reaches half a feather higher and a feather lower;
-     * higher than that it stood behind the clock.
-     */
     boolean isBandActive() { return band != null; }
+
+    void setPaused(boolean value) {
+        if (paused == value) return;
+        paused = value;
+        syncAnimation();
+    }
 
     void place(int[] next, boolean tallVideo, boolean fullWidth, int videoW, int videoH) {
         if (tallVideo == tall && fullWidth == fitWidth && videoW == vidW && videoH == vidH
@@ -63,11 +157,12 @@ final class BandLayer extends FrameLayout {
             }
         }
         shade();
+        syncAnimation();
         requestLayout();
         invalidate();
     }
 
-    /** A small frame of the video; blurred and dimmed here, it is stretched behind the band. */
+    /** A small frame of the video; blurred and dimmed here, it drives the fluid background behind the band. */
     void behind(Bitmap small) {
         int w = small.getWidth(), h = small.getHeight();
         int[] pixels = new int[w * h], pass = new int[w * h];
@@ -82,9 +177,9 @@ final class BandLayer extends FrameLayout {
                     | ((c & 255) * 235 >> 8);
         }
         small.setPixels(pixels, 0, w, 0, 0, w, h);
-        // Enlarged smoothly here: the edge shaders sample it unfiltered, in blocks.
         frame = Bitmap.createScaledBitmap(small, w * 5, h * 5, true);
         shade();
+        syncAnimation();
         invalidate();
     }
 
@@ -107,15 +202,85 @@ final class BandLayer extends FrameLayout {
     private void shade() {
         int w = getWidth(), h = getHeight();
         if (band == null || frame == null || w <= 0 || h <= 0) return;
+        int f = Math.max(1, effFeather);
+        if (agslReady && bgShader != null && topShader != null && bottomShader != null) {
+            BitmapShader art = new BitmapShader(frame, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            for (RuntimeShader s : new RuntimeShader[]{bgShader, topShader, bottomShader}) {
+                s.setInputShader("uArt", art);
+                s.setFloatUniform("uRes", (float) w, (float) h);
+                s.setFloatUniform("uArtSize", (float) frame.getWidth(), (float) frame.getHeight());
+                s.setFloatUniform("uRectTop", (float) rect.top);
+                s.setFloatUniform("uRectBottom", (float) rect.bottom);
+                s.setFloatUniform("uFeather", (float) f);
+                s.setFloatUniform("uTime", animTime);
+            }
+            bgPaint.setShader(bgShader);
+            top.setShader(topShader);
+            bottom.setShader(bottomShader);
+            return;
+        }
         BitmapShader picture = new BitmapShader(frame, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         Matrix fill = new Matrix();
         fill.setScale(w / (float) frame.getWidth(), h / (float) frame.getHeight());
         picture.setLocalMatrix(fill);
-        int f = Math.max(1, effFeather);
+        bgPaint.setShader(null);
         top.setShader(new ComposeShader(picture, new LinearGradient(0, rect.top, 0, rect.top + f,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP), PorterDuff.Mode.DST_IN));
         bottom.setShader(new ComposeShader(picture, new LinearGradient(0, rect.bottom - f, 0, rect.bottom,
                 0x00000000, 0xFF000000, Shader.TileMode.CLAMP), PorterDuff.Mode.DST_IN));
+    }
+
+    private void updateShaderTime() {
+        if (!agslReady || bgShader == null || topShader == null || bottomShader == null) return;
+        bgShader.setFloatUniform("uTime", animTime);
+        topShader.setFloatUniform("uTime", animTime);
+        bottomShader.setFloatUniform("uTime", animTime);
+    }
+
+    private boolean shouldAnimate() {
+        return agslReady && !paused && band != null && frame != null
+                && isAttachedToWindow() && getVisibility() == VISIBLE && getWindowVisibility() == VISIBLE;
+    }
+
+    private void syncAnimation() {
+        if (shouldAnimate()) {
+            if (!ticking) {
+                lastTickMs = SystemClock.uptimeMillis();
+                scheduleTick();
+            }
+        } else {
+            removeCallbacks(ticker);
+            ticking = false;
+            lastTickMs = 0L;
+        }
+    }
+
+    private void scheduleTick() {
+        if (ticking) return;
+        ticking = true;
+        postOnAnimationDelayed(ticker, FRAME_STEP_MS);
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        syncAnimation();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(ticker);
+        ticking = false;
+        lastTickMs = 0L;
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        syncAnimation();
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        syncAnimation();
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
@@ -139,7 +304,11 @@ final class BandLayer extends FrameLayout {
 
     @Override protected void dispatchDraw(Canvas canvas) {
         if (band == null || frame == null) { super.dispatchDraw(canvas); return; }
-        canvas.drawBitmap(frame, null, new Rect(0, 0, getWidth(), getHeight()), stretch);
+        if (agslReady && bgPaint.getShader() != null) {
+            canvas.drawRect(0, 0, getWidth(), getHeight(), bgPaint);
+        } else {
+            canvas.drawBitmap(frame, null, new Rect(0, 0, getWidth(), getHeight()), stretch);
+        }
         super.dispatchDraw(canvas);
         int f = Math.max(1, effFeather);
         canvas.drawRect(rect.left, rect.top, rect.right, rect.top + f, top);

@@ -612,7 +612,8 @@ final class YouTubeOfficialVideoScorer {
             return -1;
         }
         if (quality == QUALITY_BEST) {
-            if (isRes1080(f)) return vp9 ? (highFps ? 1 : 0) : (highFps ? 3 : 2);
+            // Prefer H.264 (137) over VP9 (248) at 1080p: Qualcomm VP9 allocates ~175 MB & stutters on seeks.
+            if (isRes1080(f)) return vp9 ? (highFps ? 3 : 2) : (highFps ? 1 : 0);
             if (isRes720(f)) return vp9 ? (highFps ? 5 : 4) : (highFps ? 7 : 6);
             if (isRes480(f)) return vp9 ? 8 : 9;
             if (isRes360(f)) return vp9 ? 10 : 11;
