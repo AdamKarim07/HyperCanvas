@@ -495,7 +495,7 @@ final class CanvasBackground {
                     // taking the frozen frame out here left a null child in that walk and
                     // crashed SystemUI. It goes after this frame instead.
                     if (texture == created && thawPending) main.post(() -> { if (texture == created) finishThaw(); });
-                    if (texture == created && band != null && behindOf != generation) main.post(CanvasBackground::grabBehind);
+                    if (texture == created && band != null && (behindOf != generation || (behindRetries > 0 && SystemClock.uptimeMillis() >= behindRetryAt))) main.post(CanvasBackground::grabBehind);
                 }
             });
         }
@@ -641,16 +641,33 @@ final class CanvasBackground {
         layer.place(effectiveBand, videoH > videoW, fullWidth, videoW, videoH);
         if (effectiveBand != null) grabBehind();
     }
-    /** Which video the blur behind the band was taken from. */
+    /** Which video the blur behind the band was taken from, plus dark-frame retry state. */
     private static long behindOf = -1L;
-    /** Once a video, from its first frame: a moving blur cost frames. */
+    private static long behindRetryGen = -1L;
+    private static int behindRetries;
+    private static long behindRetryAt;
+    /** Once a video, from its first frame, retrying up to 3x (every 1.5s) if the opening frame is dark. */
     private static void grabBehind() {
-        if (layer == null || band == null || behindOf == generation || !firstFrame
+        if (layer == null || band == null || !firstFrame
                 || texture == null || !texture.isAvailable()) return;
+        long now = SystemClock.uptimeMillis();
+        if (behindRetryGen != generation) {
+            behindRetryGen = generation;
+            behindRetries = 0;
+            behindRetryAt = 0L;
+        }
+        if (behindOf == generation && (behindRetries == 0 || now < behindRetryAt)) return;
         try {
             Bitmap small = texture.getBitmap(Bitmap.createBitmap(54, 120, Bitmap.Config.ARGB_8888));
             behindOf = generation;
-            layer.behind(small);
+            boolean dark = layer.behind(small);
+            if (dark && behindRetries < 3) {
+                behindRetries++;
+                behindRetryAt = now + 1500L;
+            } else {
+                behindRetries = 0;
+                behindRetryAt = 0L;
+            }
         } catch (IllegalStateException ignored) { }
     }
     private static void transform() {

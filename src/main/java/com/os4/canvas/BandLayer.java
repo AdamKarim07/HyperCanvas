@@ -18,17 +18,22 @@ import android.widget.FrameLayout;
 
 /**
  * The video's layer. Over HMC-E's full screen cover the video sits in the cover's band on a
- * slow fluid-drifting blur of its own first frame (inspired by HMC-E WallpaperGlow), with
- * synchronized feathered top/bottom edges.
+ * slow fluid-drifting blur (matching HMC-E WallpaperGlow motion & sweep), drawn only in the
+ * visible top/bottom strips with synchronized feathered edges and a 1200ms GPU crossfade.
  */
 final class BandLayer extends FrameLayout {
     private static final long FRAME_STEP_MS = 33L; // ~30 fps cap to protect battery & SystemUI glass blur
+    private static final long FLOW_MIX_MS = 1200L;
+    private static final int DARK_LUMA_THRESHOLD = 28;
 
     private static final String FLOW_AGSL =
             "uniform shader uArt;\n"
+            + "uniform shader uArtTo;\n"
             + "uniform float2 uRes;\n"
             + "uniform float2 uArtSize;\n"
+            + "uniform float2 uArtToSize;\n"
             + "uniform float uTime;\n"
+            + "uniform float uMix;\n"
             + "uniform float uRectTop;\n"
             + "uniform float uRectBottom;\n"
             + "uniform float uFeather;\n"
@@ -39,32 +44,39 @@ final class BandLayer extends FrameLayout {
             + "  float2 p = uv - 0.5;\n"
             + "  return float2(p.x * c - p.y * s, p.x * s + p.y * c) / zoom + 0.5 + off;\n"
             + "}\n"
+            + "half3 sampleArt(float2 uv) {\n"
+            + "  if (uMix <= 0.001) return uArt.eval(uv * uArtSize).rgb;\n"
+            + "  if (uMix >= 0.999) return uArtTo.eval(uv * uArtToSize).rgb;\n"
+            + "  return mix(uArt.eval(uv * uArtSize).rgb, uArtTo.eval(uv * uArtToSize).rgb, half(uMix));\n"
+            + "}\n"
             + "half4 main(float2 fragCoord) {\n"
             + "  float2 uv = fragCoord / max(uRes, float2(1.0));\n"
             + "  float t = uTime;\n"
+            + "  float turn = 6.2831853;\n"
             + "  float2 p = uv * 2.0 - 1.0;\n"
-            + "  float w1 = sin(p.y * 2.4 + t * 0.55 + 1.2 * p.x);\n"
-            + "  float w2 = cos(p.x * 2.7 - t * 0.48 + 1.1 * p.y);\n"
-            + "  float2 q = uv + float2(w1, w2) * 0.14;\n"
-            + "  float a0 = t * 0.14;\n"
-            + "  float a1 = -t * 0.19 + 1.1;\n"
-            + "  float a2 = t * 0.11 + 2.4;\n"
-            + "  float2 off1 = float2(sin(t * 0.30) * 0.18, cos(t * 0.26) * 0.18);\n"
-            + "  float2 off2 = float2(cos(t * 0.23) * 0.20, sin(t * 0.29) * 0.20);\n"
-            + "  half3 l0 = uArt.eval(layerUv(q, a0, 1.08, float2(0.0)) * uArtSize).rgb;\n"
-            + "  half3 l1 = uArt.eval(layerUv(q, a1, 1.55, off1) * uArtSize).rgb;\n"
-            + "  half3 l2 = uArt.eval(layerUv(q, a2, 1.95, off2) * uArtSize).rgb;\n"
-            + "  float s1 = sin(dot(uv, float2(2.4, 1.5)) * 3.14159 + t * 0.32 + w1 * 1.4);\n"
-            + "  float b1 = 0.28 + 0.24 * (0.5 + 0.5 * s1);\n"
-            + "  float b2 = 0.18 + 0.18 * (0.5 + 0.5 * cos(dot(uv, float2(-1.4, 2.7)) * 3.14159 - t * 0.28 + w2 * 1.4));\n"
+            + "  float w1 = sin(p.y * 2.4 + t * 0.23 + 1.2 * p.x);\n"
+            + "  float w2 = cos(p.x * 2.7 - t * 0.19 + 1.1 * p.y);\n"
+            + "  float2 q = uv + float2(w1, w2) * 0.11;\n"
+            + "  float a0 = t * turn / 42.0;\n"
+            + "  float a1 = -t * turn / 25.0 + 1.7;\n"
+            + "  float a2 = -t * turn / 15.0 + 3.8;\n"
+            + "  float2 off1 = float2(-0.13 + 0.10 * sin(t * 0.17), -0.10 + 0.10 * cos(t * 0.13));\n"
+            + "  float2 off2 = float2(0.12 + 0.10 * sin(t * 0.13 + 1.3), 0.13 + 0.10 * cos(t * 0.16 + 2.1));\n"
+            + "  half3 l0 = sampleArt(layerUv(q, a0, 1.04, float2(0.0)));\n"
+            + "  half3 l1 = sampleArt(layerUv(q, a1, 1.68, off1));\n"
+            + "  half3 l2 = sampleArt(layerUv(q, a2, 2.08, off2));\n"
+            + "  float s1 = sin(dot(uv, float2(2.4, 1.5)) * 3.14159 + t * 0.12 + w1 * 1.4);\n"
+            + "  float b1 = 0.24 + 0.20 * (0.5 + 0.5 * s1);\n"
+            + "  float b2 = 0.14 + 0.14 * (0.5 + 0.5 * cos(dot(uv, float2(-1.4, 2.7)) * 3.14159 - t * 0.10 + w2 * 1.4));\n"
             + "  half3 c = mix(mix(l0, l1, half(b1)), l2, half(b2));\n"
             + "  half lum = dot(c, half3(0.2126, 0.7152, 0.0722));\n"
-            + "  c = mix(half3(lum), c, half(1.28));\n"
-            + "  float sweep = fract(t * 0.055) * 1.6 - 0.3;\n"
-            + "  float line = uv.y - (sweep + (uv.x - 0.5) * 0.32);\n"
-            + "  float halo = exp(-line * line * 7.5);\n"
-            + "  half3 lit = mix(c, half3(1.0), half(0.32));\n"
-            + "  c = c * half(0.86 + 0.24 * (0.5 + 0.5 * s1)) + lit * half(halo * 0.085);\n"
+            + "  c = mix(half3(lum), c, half(1.22));\n"
+            + "  float sweep = 0.5 + 0.18 * sin(t * 0.26);\n"
+            + "  float line = uv.y - (sweep + (uv.x - 0.5) * 0.30);\n"
+            + "  float beam = exp(-line * line * 36.0);\n"
+            + "  float halo = exp(-line * line * 8.0);\n"
+            + "  half3 lit = mix(c, half3(1.0), half(0.35));\n"
+            + "  c = c * half(0.92 + 0.12 * (0.5 + 0.5 * s1)) + lit * half(beam * 0.025 + halo * 0.045);\n"
             + "  float n = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));\n"
             + "  c = clamp(c + half((n - 0.5) / 255.0), half3(0.0), half3(1.0));\n"
             + "  float a = 1.0;\n"
@@ -86,7 +98,9 @@ final class BandLayer extends FrameLayout {
     private boolean fitWidth;
     private int vidW, vidH;
     private int feather, effFeather;
-    private Bitmap frame;
+    private Bitmap frame, frameNext;
+    private long mixStartMs;
+    private float mixVal;
 
     private RuntimeShader bgShader, topShader, bottomShader;
     private boolean agslReady;
@@ -106,10 +120,22 @@ final class BandLayer extends FrameLayout {
                 animTime += dt;
             }
             lastTickMs = now;
+            if (frameNext != null && mixStartMs > 0L) {
+                float linear = Math.min(1f, Math.max(0L, now - mixStartMs) / (float) FLOW_MIX_MS);
+                mixVal = linear * linear * (3f - 2f * linear);
+                if (linear >= 1f) {
+                    frame = frameNext;
+                    frameNext = null;
+                    mixStartMs = 0L;
+                    mixVal = 0f;
+                    shade();
+                }
+            }
             if (!tickLogged) {
                 tickLogged = true;
                 android.util.Log.i("MCCanvas", "BandLayer animating " + getWidth() + "x" + getHeight()
-                        + " art=" + frame.getWidth() + "x" + frame.getHeight());
+                        + " art=" + frame.getWidth() + "x" + frame.getHeight()
+                        + " band=" + rect.top + ".." + rect.bottom);
             }
             updateShaderTime();
             invalidate();
@@ -174,8 +200,11 @@ final class BandLayer extends FrameLayout {
         invalidate();
     }
 
-    /** Lightly blurs and contrast-enhances a small video frame so color pockets stay distinct for fluid flow. */
-    void behind(Bitmap small) {
+    /**
+     * Lightly blurs and contrast-enhances a small video frame, crossfading smoothly from any prior
+     * frame over 1200ms. Returns true if the captured frame is very dark (fade-in) so the caller can retry.
+     */
+    boolean behind(Bitmap small) {
         int w = small.getWidth(), h = small.getHeight();
         int[] pixels = new int[w * h], pass = new int[w * h];
         small.getPixels(pixels, 0, w, 0, 0, w, h);
@@ -193,6 +222,7 @@ final class BandLayer extends FrameLayout {
         int mr = (int) (sr / Math.max(1, pixels.length));
         int mg = (int) (sg / Math.max(1, pixels.length));
         int mb = (int) (sb / Math.max(1, pixels.length));
+        int luma = (mr * 54 + mg * 183 + mb * 19) >> 8;
         for (int i = 0; i < pixels.length; i++) {
             int c = pixels[i];
             int r = Math.max(0, Math.min(255, mr + (((c >> 16 & 255) - mr) * 3 >> 1)));
@@ -201,10 +231,22 @@ final class BandLayer extends FrameLayout {
             pixels[i] = 0xFF000000 | ((r * 225 >> 8) << 16) | ((g * 225 >> 8) << 8) | (b * 225 >> 8);
         }
         small.setPixels(pixels, 0, w, 0, 0, w, h);
-        frame = Bitmap.createScaledBitmap(small, w * 5, h * 5, true);
+        Bitmap nextFrame = Bitmap.createScaledBitmap(small, w * 5, h * 5, true);
+        if (frame == null || !agslReady) {
+            frame = nextFrame;
+            frameNext = null;
+            mixStartMs = 0L;
+            mixVal = 0f;
+        } else {
+            if (frameNext != null) frame = frameNext;
+            frameNext = nextFrame;
+            mixStartMs = SystemClock.uptimeMillis();
+            mixVal = 0f;
+        }
         shade();
         syncAnimation();
         invalidate();
+        return luma < DARK_LUMA_THRESHOLD;
     }
 
     /** One box blur of radius [r] along lines of [length] pixels [step] apart. */
@@ -227,15 +269,22 @@ final class BandLayer extends FrameLayout {
         if (band == null || frame == null || w <= 0 || h <= 0) return;
         int f = Math.max(1, effFeather);
         if (agslReady && bgShader != null && topShader != null && bottomShader != null) {
+            Bitmap target = frameNext != null ? frameNext : frame;
             BitmapShader art = new BitmapShader(frame, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR);
+            BitmapShader artTo = target == frame ? art
+                    : new BitmapShader(target, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR);
+            float effectiveMix = frameNext != null ? mixVal : 0f;
             for (RuntimeShader s : new RuntimeShader[]{bgShader, topShader, bottomShader}) {
                 s.setInputShader("uArt", art);
+                s.setInputShader("uArtTo", artTo);
                 s.setFloatUniform("uRes", (float) w, (float) h);
                 s.setFloatUniform("uArtSize", (float) frame.getWidth(), (float) frame.getHeight());
+                s.setFloatUniform("uArtToSize", (float) target.getWidth(), (float) target.getHeight());
                 s.setFloatUniform("uRectTop", (float) rect.top);
                 s.setFloatUniform("uRectBottom", (float) rect.bottom);
                 s.setFloatUniform("uFeather", (float) f);
                 s.setFloatUniform("uTime", animTime);
+                s.setFloatUniform("uMix", effectiveMix);
             }
             bgPaint.setShader(bgShader);
             top.setShader(topShader);
@@ -255,9 +304,13 @@ final class BandLayer extends FrameLayout {
 
     private void updateShaderTime() {
         if (!agslReady || bgShader == null || topShader == null || bottomShader == null) return;
+        float effectiveMix = frameNext != null ? mixVal : 0f;
         bgShader.setFloatUniform("uTime", animTime);
+        bgShader.setFloatUniform("uMix", effectiveMix);
         topShader.setFloatUniform("uTime", animTime);
+        topShader.setFloatUniform("uMix", effectiveMix);
         bottomShader.setFloatUniform("uTime", animTime);
+        bottomShader.setFloatUniform("uMix", effectiveMix);
         bgPaint.setShader(bgShader);
         top.setShader(topShader);
         bottom.setShader(bottomShader);
@@ -331,7 +384,9 @@ final class BandLayer extends FrameLayout {
     @Override protected void dispatchDraw(Canvas canvas) {
         if (band == null || frame == null) { super.dispatchDraw(canvas); return; }
         if (agslReady && bgPaint.getShader() != null) {
-            canvas.drawRect(0, 0, getWidth(), getHeight(), bgPaint);
+            int w = getWidth(), h = getHeight();
+            if (rect.top > 0) canvas.drawRect(0, 0, w, Math.min(h, rect.top + 1), bgPaint);
+            if (rect.bottom < h) canvas.drawRect(0, Math.max(0, rect.bottom - 1), w, h, bgPaint);
         } else {
             canvas.drawBitmap(frame, null, new Rect(0, 0, getWidth(), getHeight()), stretch);
         }
