@@ -193,4 +193,14 @@ final class YouTubeLookupStore {
                 "", "", 0L, false));
         save(context);
     }
+
+    static synchronized void clear(Context context) {
+        cache.clear();
+        loaded = true;
+        if (context == null) return;
+        File dir = context.getCacheDir();
+        new File(dir, FILE_NAME).delete();
+        new File(dir, FILE_NAME + ".tmp").delete();
+    }
+
 }

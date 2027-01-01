@@ -192,4 +192,14 @@ final class AppleCanvasCache {
         }
         throw new IOException("Too many Apple media redirects");
     }
+
+    static synchronized void clear(Context context) {
+        cancelPending();
+        if (context == null) return;
+        File[] files = dir(context).listFiles();
+        if (files != null) for (File f : files) f.delete();
+        AppleLookupStore.clear(context);
+        context.getContentResolver().notifyChange(CanvasProvider.URI, null);
+    }
+
 }

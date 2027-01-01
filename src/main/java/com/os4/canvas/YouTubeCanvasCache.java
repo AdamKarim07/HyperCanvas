@@ -665,4 +665,14 @@ final class YouTubeCanvasCache {
             if (!files[i].equals(keep) && files[i].delete()) total -= files[i].length();
         }
     }
+
+    static synchronized void clear(Context context) {
+        cancelPending();
+        if (context == null) return;
+        File[] files = dir(context).listFiles();
+        if (files != null) for (File f : files) f.delete();
+        YouTubeLookupStore.clear(context);
+        context.getContentResolver().notifyChange(CanvasProvider.URI, null);
+    }
+
 }

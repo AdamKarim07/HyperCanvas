@@ -98,16 +98,113 @@ final class CanvasBackground {
         });
     }
     static void track(View value) { main.post(() -> clock = new WeakReference<>(value)); }
-    private static final String APPLE_MUSIC = "com.apple.android.music";
     /** Read once: a new HMC-E only runs after SystemUI restarts, and this with it. */
     private static Boolean hostVideos;
     private static boolean hostVideos() {
         if (hostVideos == null) hostVideos = Schema.hostPlaysVideos(context);
         return hostVideos;
     }
-    private static final String APPLE_VIDEOS = "com.apple.android.music.playback.metadata.ALBUM_EDITORIAL_VIDEOS";
-    private static volatile boolean spotifyAsCover, appleAsCover, ytAsCover, hostFullCover;
-    private static volatile String ytSkips = "", ytKept = ""; private static volatile long ytDurMs;
+    private static volatile boolean spotifyAsCover, appleAsCover, ytAsCover, ytSyncEnabled = true, hostFullCover;
+    private static volatile String ytSkips = "", ytKept = "";
+    private static volatile long ytDurMs;
+    private static volatile long spBasePosMs = -1L, spBaseElapsedMs, lastSeekAtMs;
+    private static volatile float spSpeed = 1f;
+    private static volatile boolean spPlaying, seekInFlight;
+    private static volatile long syncSeekStartMs, syncSeekTargetMs, lastSyncLogMs, estSeekLeadMs = 180L;
+    private static volatile String syncSeekKind = "", lastSyncMeta = "";
+    private static volatile boolean needsPostStartSync, syncSeekWasPlaying;
+    private static volatile int fineSeekCount;
+    private static long spAgeMs() {
+        long base = spBaseElapsedMs;
+        return base > 0L ? Math.max(0L, SystemClock.elapsedRealtime() - base) : -1L;
+    }
+    private static long safePosition(MediaPlayer p) {
+        try { return p.getCurrentPosition(); } catch (Throwable ignored) { return -1L; }
+    }
+    private static boolean safePlaying(MediaPlayer p) {
+        try { return p.isPlaying(); } catch (Throwable ignored) { return false; }
+    }
+    private static int safeDuration(MediaPlayer p) {
+        try { return p.getDuration(); } catch (Throwable ignored) { return -1; }
+    }
+    private static String ytCkFromDesired() {
+        String prefix = CanvasProvider.URI + "/yt/";
+        return desired.startsWith(prefix) ? desired.substring(prefix.length()) : "";
+    }
+    private static void recordYtSync(String line) {
+        if (worker == null || context == null) return;
+        final long ts = System.currentTimeMillis();
+        worker.post(() -> {
+            java.io.File file = new java.io.File(context.getCacheDir(), "hypercanvas-yt-sync.txt");
+            try (java.io.FileWriter out = new java.io.FileWriter(file, file.length() < 32768)) {
+                out.write(ts + " " + line + "\n");
+            } catch (java.io.IOException ignored) { }
+        });
+    }
+    private static long currentSpotifyPosMs() {
+        long base = spBasePosMs;
+        if (base < 0L) return -1L;
+        if (!spPlaying) return base;
+        long dt = Math.max(0L, SystemClock.elapsedRealtime() - spBaseElapsedMs);
+        return base + (long) (dt * (spSpeed > 0f ? spSpeed : 1f));
+    }
+    private static void syncYtPlayer(String activeTrack) {
+        if (!ytSyncEnabled || player == null || !firstFrame || (!wantedPlaying && spBasePosMs < 0L)) return;
+        if (activeTrack.isEmpty() || !activeTrack.equals(currentTrack)) return;
+        if (!desired.startsWith(CanvasProvider.URI + "/yt/")) return;
+        long now = SystemClock.uptimeMillis();
+        if (seekInFlight && now - lastSeekAtMs < 1500L) return;
+        String ytCk = ytCkFromDesired();
+        if (seekInFlight) {
+            recordYtSync("SEEK_TIMEOUT ck=" + ytCk + " kind=" + syncSeekKind
+                    + " waitMs=" + (now - lastSeekAtMs) + " seekTo=" + syncSeekTargetMs
+                    + " actual=" + safePosition(player) + " spPos=" + currentSpotifyPosMs()
+                    + " playing=" + safePlaying(player));
+            syncSeekStartMs = 0L; syncSeekKind = ""; syncSeekWasPlaying = false;
+        }
+        seekInFlight = false;
+        long spPos = currentSpotifyPosMs();
+        if (spPos < 0L) return;
+        try {
+            int dur = player.getDuration();
+            if (dur <= 0) return;
+            long target = YouTubeSyncMap.spotifyToFileMs(spPos, ytSkips, ytKept, ytDurMs);
+            if (target >= dur - 1000L) return;
+            long actual = player.getCurrentPosition();
+            long diff = actual - target;
+            long drift = Math.abs(diff);
+            String meta = ytDurMs + "|" + ytSkips + "|" + ytKept;
+            if (!meta.equals(lastSyncMeta)) {
+                lastSyncMeta = meta;
+                recordYtSync("META ck=" + ytCk + " od=" + ytDurMs + " sk=" + ytSkips + " kp=" + ytKept);
+            }
+            if (drift <= 200L) fineSeekCount = 0;
+            String reason = "";
+            String kind = "SYNC";
+            if (needsPostStartSync) {
+                needsPostStartSync = false;
+                if (drift > 180L) { reason = "POST_START"; kind = "POST_START"; }
+            } else if (drift > 1500L && now - lastSeekAtMs >= 600L) {
+                fineSeekCount = 0; reason = ">1500";
+            } else if (drift > 350L && now - lastSeekAtMs >= 4000L && fineSeekCount < 2) {
+                fineSeekCount++; reason = ">350";
+            }
+            if (!reason.isEmpty()) {
+                float spd = spSpeed > 0f ? spSpeed : 1f;
+                long leadMs = spPlaying ? Math.max(0L, Math.min(1000L, Math.round(estSeekLeadMs * spd))) : 0L;
+                long seekTo = YouTubeSyncMap.spotifyToFileMs(spPos + leadMs, ytSkips, ytKept, ytDurMs);
+                seekTo = Math.min(seekTo, Math.max(0L, dur - 300L));
+                seekInFlight = true; lastSeekAtMs = now; syncSeekStartMs = now;
+                syncSeekTargetMs = seekTo; syncSeekKind = kind; syncSeekWasPlaying = spPlaying;
+                player.seekTo(seekTo, MediaPlayer.SEEK_CLOSEST);
+            } else if (now - lastSyncLogMs >= 2000L) {
+                lastSyncLogMs = now;
+                recordYtSync("SYNC ck=" + ytCk + " spPos=" + spPos + " target=" + target + " actual=" + actual + " diff=" + diff);
+            }
+        } catch (Throwable t) {
+            seekInFlight = false; syncSeekStartMs = 0L; syncSeekKind = ""; syncSeekWasPlaying = false;
+        }
+    }
     private static String lastWindow = "";
     private static boolean hasVideo;
     static void start(Context value) {
@@ -155,6 +252,7 @@ final class CanvasBackground {
                 spotifyAsCover = config != null && config.getInt("styleSpotify") == 1;
                 appleAsCover = config != null && config.getInt("styleApple") == 1;
                 ytAsCover = config != null && config.getInt("styleYouTube") == 1;
+                ytSyncEnabled = config == null || config.getBoolean("ytSync", true);
                 syncClockGlass();
                 keepCacheClient(enabled && interactive && locked);
                 if (!enabled || !interactive || !locked) {
@@ -183,34 +281,38 @@ final class CanvasBackground {
                     MediaSessionManager sessions = context.getSystemService(MediaSessionManager.class);
                     MediaController selected = null;
                     for (MediaController item : sessions.getActiveSessions(null)) {
+                        if (!"com.spotify.music".equals(item.getPackageName())) continue;
                         PlaybackState state = item.getPlaybackState();
-                        if (("com.spotify.music".equals(item.getPackageName()) || "com.mochy.mochymusic".equals(item.getPackageName()) || APPLE_MUSIC.equals(item.getPackageName()) && hostVideos()) && state != null
-                                && CanvasPolicy.acceptPlaybackState(state.getState(), firstFrame && watched != null
-                                    && watched.getSessionToken().equals(item.getSessionToken()))) {
-                            // Spotify paused in the background must not shadow Apple Music playing.
+                        if (state != null && CanvasPolicy.acceptPlaybackState(state.getState(), firstFrame && watched != null
+                                && watched.getSessionToken().equals(item.getSessionToken()))) {
                             if (selected == null || state.getState() == PlaybackState.STATE_PLAYING) selected = item;
                             if (state.getState() == PlaybackState.STATE_PLAYING) break;
                         }
                     }
-                    wantedPlaying = selected != null && selected.getPlaybackState() != null
-                            && selected.getPlaybackState().getState() == PlaybackState.STATE_PLAYING;
+                    PlaybackState selState = selected == null ? null : selected.getPlaybackState();
+                    wantedPlaying = selState != null && selState.getState() == PlaybackState.STATE_PLAYING;
+                    if (selState != null && selState.getPosition() >= 0L) {
+                        spBasePosMs = selState.getPosition();
+                        spBaseElapsedMs = selState.getLastPositionUpdateTime();
+                        spSpeed = selState.getPlaybackSpeed() > 0f ? selState.getPlaybackSpeed() : 1f;
+                        spPlaying = wantedPlaying;
+                    } else {
+                        spBasePosMs = -1L;
+                        spPlaying = false;
+                    }
                     watch(selected);
                     if (player != null && firstFrame) {
                         if (wantedPlaying && presentationVisible && !bouncerVisible && !frozenInAod && waitingTrack.isEmpty() && !player.isPlaying()) player.start();
                         else if ((!wantedPlaying || !presentationVisible || bouncerVisible || frozenInAod) && player.isPlaying()) player.pause();
                     }
                     MediaMetadata metadata = selected == null ? null : selected.getMetadata();
-                    boolean apple = selected != null && APPLE_MUSIC.equals(selected.getPackageName());
-                    // Full screen wants Apple's tall video; a cover, card or full screen, the square one.
-                    // The full screen cover shows it sharp at screen width, so it is fetched larger.
-                    boolean sharp = hostFullCover, tall = !sharp && !appleAsCover;
-                    String pkg = selected == null ? "" : selected.getPackageName();
-                    String identity = !apple ? ("com.mochy.mochymusic".equals(pkg) ? CanvasPolicy.mochyTrack(metadata) : identity(metadata)) : metadata == null ? "" : CanvasPolicy.appleKey(
-                            metadata.getString(MediaMetadata.METADATA_KEY_TITLE), metadata.getString(MediaMetadata.METADATA_KEY_ARTIST),
-                            metadata.getString(MediaMetadata.METADATA_KEY_ALBUM), tall, sharp);
+                    String identity = identity(metadata);
                     // A seek can briefly omit metadata without changing the playing track.
                     final String track = identity.isEmpty() && selected != null && firstFrame
                             ? currentTrack : identity;
+                    if (presentationVisible && !bouncerVisible && !frozenInAod && waitingTrack.isEmpty()) {
+                        syncYtPlayer(track);
+                    }
                     String marker = selected == null ? "no-session"
                             : track + ":" + (metadata == null ? "no-metadata" : metadata.keySet());
                     if (!marker.equals(diagnosticTrack)) {
@@ -236,23 +338,24 @@ final class CanvasBackground {
                             context.getContentResolver().call(CanvasProvider.URI, "window", track, neighbors);
                             lastWindow = ids;
                         }
-                        String videos = apple && metadata != null ? metadata.getString(APPLE_VIDEOS) : null;
-                        Bundle song = new Bundle();
-                        if (videos != null) song.putString("videos", videos);
-                        song.putBoolean("tall", tall);
-                        song.putBoolean("sharp", sharp);
-                        await(track, song);
                     }
                     Bundle qm = null;
                     if (metadata != null && !track.isEmpty()) {
                         qm = new Bundle();
+                        String metaArtist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
+                        if (metaArtist == null || metaArtist.trim().isEmpty()) {
+                            metaArtist = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+                        }
                         qm.putString("title", metadata.getString(MediaMetadata.METADATA_KEY_TITLE));
-                        qm.putString("artist", metadata.getString(MediaMetadata.METADATA_KEY_ARTIST));
+                        qm.putString("artist", metaArtist);
                         qm.putString("album", metadata.getString(MediaMetadata.METADATA_KEY_ALBUM));
                         qm.putLong("durationMs", metadata.getLong(MediaMetadata.METADATA_KEY_DURATION));
                     }
                     Bundle result = context.getContentResolver().call(CanvasProvider.URI, "query", track, qm);
                     String url = result == null ? "" : result.getString("url", "");
+                    final String nextYtSkips = result == null ? "" : result.getString("ytSkips", "");
+                    final String nextYtKept = result == null ? "" : result.getString("ytKept", "");
+                    final long nextYtDurMs = result == null ? 0L : result.getLong("ytDurMs", 0L);
                     hasVideo = !url.isEmpty();
                     boolean temporary = selected == null;
                     boolean ok = !track.isEmpty() && (url.equals(CanvasProvider.URI + "/video/" + track.substring(14)) || url.startsWith(CanvasProvider.URI + "/apple/") || url.startsWith(CanvasProvider.URI + "/yt/"));
@@ -270,7 +373,16 @@ final class CanvasBackground {
                         backdropAllowed = true;
                         artworkFallback = false;
                         normalDim = result.getInt("dim", 35); coverDim = result.getInt("coverDim", 45); blur = result.getInt("blur", 18);
+                        String ytPrefix = CanvasProvider.URI + "/yt/";
+                        if (url.startsWith(ytPrefix)) {
+                            ytSkips = nextYtSkips; ytKept = nextYtKept; ytDurMs = nextYtDurMs;
+                        } else {
+                            ytSkips = ""; ytKept = ""; ytDurMs = 0L;
+                        }
                         if (!track.equals(currentTrack) || !url.equals(desired)) {
+                            seekInFlight = false; lastSeekAtMs = 0L; syncSeekStartMs = 0L; syncSeekTargetMs = 0L;
+                            syncSeekKind = ""; syncSeekWasPlaying = false; lastSyncLogMs = 0L; lastSyncMeta = "";
+                            needsPostStartSync = false; estSeekLeadMs = 180L; fineSeekCount = 0;
                             // From one Canvas to the next, the last frame stays until the new video's first:
                             // cut away, the wallpaper's cover change and a dark card flashed between them.
                             // shortcut: TextureView only, its capture is synchronous; GL still cuts away.
@@ -445,18 +557,54 @@ final class CanvasBackground {
             try {
                 MediaPlayer created = new MediaPlayer(); player = created;
                 created.setSurface(next); created.setVolume(0f, 0f); created.setLooping(true);
-                created.setOnPreparedListener(p -> { if (token == generation) p.start(); });
+                final boolean isYtUrl = ytSyncEnabled && url.startsWith(CanvasProvider.URI + "/yt/");
+                final String ytCk = isYtUrl ? url.substring((CanvasProvider.URI + "/yt/").length()) : "";
+                if (isYtUrl) {
+                    created.setOnSeekCompleteListener(p -> {
+                        if (token != generation) return;
+                        long lat = syncSeekStartMs > 0L ? (SystemClock.uptimeMillis() - syncSeekStartMs) : -1L;
+                        String kind = syncSeekKind;
+                        boolean wasPlaying = syncSeekWasPlaying;
+                        seekInFlight = false; syncSeekStartMs = 0L; syncSeekKind = ""; syncSeekWasPlaying = false;
+                        if (("SYNC".equals(kind) || "POST_START".equals(kind)) && wasPlaying && lat >= 0L && lat <= 1200L) {
+                            estSeekLeadMs = (estSeekLeadMs * 2L + Math.max(0L, Math.min(1000L, lat))) / 3L;
+                        }
+                        if (firstFrame && needsPostStartSync) wake();
+                    });
+                }
+                created.setOnPreparedListener(p -> {
+                    if (token != generation) return;
+                    if (isYtUrl) {
+                        needsPostStartSync = true;
+                        long spPos = currentSpotifyPosMs();
+                        int dur = safeDuration(p);
+                        if (spPos >= 0L) {
+                            long target = YouTubeSyncMap.spotifyToFileMs(spPos, ytSkips, ytKept, ytDurMs);
+                            if (dur > 0 && target > dur - 300L) target = Math.max(0L, dur - 300L);
+                            if (target > 400L) {
+                                seekInFlight = true;
+                                long reqNow = SystemClock.uptimeMillis();
+                                lastSeekAtMs = reqNow; syncSeekStartMs = reqNow;
+                                syncSeekTargetMs = target; syncSeekKind = "PREP";
+                                try { p.seekTo(target, MediaPlayer.SEEK_CLOSEST); }
+                                catch (Throwable t) { seekInFlight = false; syncSeekStartMs = 0L; syncSeekKind = ""; }
+                            }
+                        }
+                    }
+                    p.start();
+                });
                 created.setOnVideoSizeChangedListener((p, w, h) -> main.post(() -> { if (token == generation) { videoW = w; videoH = h; placeLayer(); transform(); } }));
                 created.setOnInfoListener((p, what, extra) -> {
                     if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                         if (token == generation && (!wantedPlaying || !presentationVisible || bouncerVisible || frozenInAod)) p.pause();
                         main.post(() -> {
-                        if (token != generation || layer == null) return;
-                        if (requestedGl == null) {
-                            firstFrame = true; host(true, false); effects();
-                            if (presentationVisible) fadeIn();
-                        }
-                    });
+                            if (token != generation || layer == null) return;
+                            if (requestedGl == null) {
+                                firstFrame = true; host(true, false); effects();
+                                if (presentationVisible) fadeIn();
+                            }
+                            if (isYtUrl) wake();
+                        });
                     }
                     return false;
                 });
@@ -571,24 +719,10 @@ final class CanvasBackground {
         if (frozenImage != null) frozenImage.setRenderEffect(effect);
         if (frozenDim != null) frozenDim.setAlpha(shownDim);
     }
-    /** The setting for the current track's player: show the video as HMC-E's big cover art, not behind it. */
+    /** The setting for the current track's provider: show the video as HMC-E's big cover art, not behind it. */
     private static boolean asCover() {
-        // HMC-E's full screen cover takes the same place as a backdrop: the video is the cover then.
-        return hostVideos() && (hostFullCover || (desired.startsWith(CanvasProvider.URI + "/yt/") ? ytAsCover : (CanvasPolicy.isApple(currentTrack) || desired.startsWith(CanvasProvider.URI + "/apple/") ? appleAsCover : spotifyAsCover)));
-    }
-    private static final java.util.concurrent.atomic.AtomicBoolean awaiting = new java.util.concurrent.atomic.AtomicBoolean();
-    private static final java.util.concurrent.ExecutorService waiter = java.util.concurrent.Executors.newSingleThreadExecutor();
-    /** Answers when the downloads are done, so it is waited for off the tick thread. */
-    private static void await(String track, Bundle song) {
-        if (!awaiting.compareAndSet(false, true)) return;
-        waiter.execute(() -> {
-            try {
-                context.getContentResolver().call(CanvasProvider.URI, "await", track, song);
-            } catch (RuntimeException ignored) {
-            } finally {
-                awaiting.set(false);
-            }
-        });
+        return hostVideos() && (hostFullCover || (desired.startsWith(CanvasProvider.URI + "/yt/") ? ytAsCover
+                : (desired.startsWith(CanvasProvider.URI + "/apple/") ? appleAsCover : spotifyAsCover)));
     }
     private static void host(boolean ready, boolean temporary) { host(ready, temporary, false); }
     /** visibilityOnly: only asks whether to show, without telling the host anything new. */
