@@ -105,7 +105,7 @@ final class CanvasBackground {
         return hostVideos;
     }
     private static volatile boolean spotifyAsCover, appleAsCover, ytAsCover, ytSyncEnabled = true, hostFullCover;
-    private static volatile int ytScale;
+    private static volatile int spotifyScale, ytScale;
     private static volatile String ytSkips = "", ytKept = "";
     private static volatile long ytDurMs;
     private static volatile long spBasePosMs = -1L, spBaseElapsedMs, lastSeekAtMs;
@@ -254,10 +254,12 @@ final class CanvasBackground {
                 appleAsCover = config != null && config.getInt("styleApple") == 1;
                 ytAsCover = config != null && config.getInt("styleYouTube") == 1;
                 ytSyncEnabled = config == null || config.getBoolean("ytSync", true);
+                int nextSpScale = config == null ? 0 : config.getInt("spotifyScale", 0);
                 int nextYtScale = config == null ? 0 : config.getInt("ytScale", 0);
-                if (nextYtScale != ytScale) {
+                if (nextSpScale != spotifyScale || nextYtScale != ytScale) {
+                    spotifyScale = nextSpScale;
                     ytScale = nextYtScale;
-                    main.post(() -> { placeLayer(); transform(); });
+                    main.post(() -> { placeLayer(); transform(); effects(); });
                 }
                 syncClockGlass();
                 keepCacheClient(enabled && interactive && locked);
@@ -627,9 +629,13 @@ final class CanvasBackground {
     }
     private static void placeLayer() {
         if (layer == null) return;
-        boolean fillTall = videoH > videoW || (ytScale == 1 && desired.startsWith(CanvasProvider.URI + "/yt/"));
-        layer.place(band, fillTall);
-        grabBehind();
+        boolean isYt = desired.startsWith(CanvasProvider.URI + "/yt/");
+        boolean isApple = desired.startsWith(CanvasProvider.URI + "/apple/");
+        boolean fullScreen = (isYt && ytScale == 2) || (!isYt && !isApple && spotifyScale == 1);
+        boolean fullWidth = isYt && ytScale == 0;
+        int[] effectiveBand = fullScreen ? null : band;
+        layer.place(effectiveBand, videoH > videoW, fullWidth, videoW, videoH);
+        if (effectiveBand != null) grabBehind();
     }
     /** Which video the blur behind the band was taken from. */
     private static long behindOf = -1L;
@@ -694,7 +700,7 @@ final class CanvasBackground {
     private static void effects() {
         if (videoView() == null || dim == null) return;
         // In the band it is the cover: not dimmed, like any other.
-        float nextDim = band != null ? 0f : ((large || bouncerVisible || frozenInAod) ? Math.max(normalDim, coverDim) : normalDim) / 100f;
+        float nextDim = (layer != null && layer.isBandActive()) ? 0f : ((large || bouncerVisible || frozenInAod) ? Math.max(normalDim, coverDim) : normalDim) / 100f;
         float nextBlur = (large || bouncerVisible || frozenInAod) ? Math.max(bouncerVisible || frozenInAod ? 18 : 0, blur) * context.getResources().getDisplayMetrics().density : 0f;
         if (Float.isNaN(targetDim)) {
             shownDim = normalDim / 100f; shownBlur = 0f;

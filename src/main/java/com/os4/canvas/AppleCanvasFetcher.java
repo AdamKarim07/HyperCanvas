@@ -205,7 +205,13 @@ final class AppleCanvasFetcher {
                     return;
                 }
                 String label = chosen.width + "x" + chosen.height + (chosen.avc ? " avc1" : " hvc1");
-                AppleCanvasCache.downloadBlocking(appCtx, assetKey, segments, label);
+                if (AppleCanvasCache.downloadBlocking(appCtx, assetKey, segments, label)) {
+                    for (int q = 0; q <= 2; q++) {
+                        if (q == qualityMode) continue;
+                        File old = AppleCanvasCache.file(appCtx, AppleCanvasCache.assetKey(chosenMaster, q));
+                        if (old != null && old.isFile()) old.delete();
+                    }
+                }
             } catch (Throwable t) {
                 log(appCtx, "error " + tk + ": " + t.getClass().getSimpleName() + " " + t.getMessage());
             } finally {

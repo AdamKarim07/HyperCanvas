@@ -21,7 +21,7 @@ final class Schema {
     }
 
     static Bundle build(Context context, String localeTag, boolean dark, boolean spotifyLoaded,
-                        int cached, int appleCached, int ytCached,
+                        int cached, long spBytes, int appleCached, long amBytes, int ytCached, long ytBytes,
                         boolean spOn, boolean amOn, boolean ytOn) {
         Context c = context;
         if (localeTag != null) {
@@ -44,6 +44,10 @@ final class Schema {
 
         // Spotify controls
         Bundle spEnable = item(c, "switch", "spotifyEnabled", R.string.schema_spotify_enable, R.string.schema_spotify_enable_summary, "enabled");
+        Bundle spScale = item(c, "choice", "spotifyScale", R.string.schema_spotify_scale, R.string.schema_spotify_scale_summary, "enabled", "spotifyEnabled");
+        spScale.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
+                c.getString(R.string.schema_spotify_scale_standard),
+                c.getString(R.string.schema_spotify_scale_fill))));
         Bundle spBlock = item(c, "switch", "spotifyBlockInApp", R.string.schema_spotify_block_inapp, R.string.schema_spotify_block_inapp_summary, "enabled");
         Bundle spPrefetch = item(c, "switch", "spotifyPrefetch", R.string.schema_spotify_prefetch, R.string.schema_spotify_prefetch_summary, "enabled", "spotifyEnabled");
         Bundle spClear = action(c, "clearSpotifyCache", R.string.schema_spotify_clear, R.string.schema_spotify_clear_summary, "enabled");
@@ -72,6 +76,7 @@ final class Schema {
         Bundle ytScale = item(c, "choice", "ytScale", R.string.schema_yt_scale, R.string.schema_yt_scale_summary, "enabled", "ytEnabled");
         ytScale.putStringArrayList("choices", new ArrayList<>(Arrays.asList(
                 c.getString(R.string.schema_yt_scale_original),
+                c.getString(R.string.schema_yt_scale_standard),
                 c.getString(R.string.schema_yt_scale_fill))));
         Bundle ytSync = item(c, "switch", "ytSync", R.string.schema_yt_sync, R.string.schema_yt_sync_summary, "enabled", "ytEnabled");
         Bundle ytClear = action(c, "clearYouTubeCache", R.string.schema_yt_clear, R.string.schema_yt_clear_summary, "enabled");
@@ -99,17 +104,17 @@ final class Schema {
 
         // Sources tab: Spotify
         if (views) {
-            groups.add(group(tSrc, c.getString(R.string.schema_section_spotify), spotifyCard(c, dark, spotifyLoaded, cached, spOn)));
-            if (videos) groups.add(group(tSrc, null, spEnable, style(c, "styleSpotify", "spotifyEnabled"), spBlock, spPrefetch, spClear));
-            else groups.add(group(tSrc, null, spEnable, spBlock, spPrefetch, spClear));
+            groups.add(group(tSrc, c.getString(R.string.schema_section_spotify), spotifyCard(c, dark, spotifyLoaded, cached, spBytes, spOn)));
+            if (videos) groups.add(group(tSrc, null, spEnable, style(c, "styleSpotify", "spotifyEnabled"), spScale, spBlock, spPrefetch, spClear));
+            else groups.add(group(tSrc, null, spEnable, spScale, spBlock, spPrefetch, spClear));
         } else {
-            if (videos) groups.add(group(tSrc, c.getString(R.string.schema_section_spotify), spEnable, style(c, "styleSpotify", "spotifyEnabled"), spBlock, spPrefetch, spClear));
-            else groups.add(group(tSrc, c.getString(R.string.schema_section_spotify), spEnable, spBlock, spPrefetch, spClear));
+            if (videos) groups.add(group(tSrc, c.getString(R.string.schema_section_spotify), spEnable, style(c, "styleSpotify", "spotifyEnabled"), spScale, spBlock, spPrefetch, spClear));
+            else groups.add(group(tSrc, c.getString(R.string.schema_section_spotify), spEnable, spScale, spBlock, spPrefetch, spClear));
         }
 
         // Sources tab: Apple Music
         if (views) {
-            groups.add(group(tSrc, c.getString(R.string.schema_section_apple), appleCard(c, dark, appleCached, amOn)));
+            groups.add(group(tSrc, c.getString(R.string.schema_section_apple), appleCard(c, dark, appleCached, amBytes, amOn)));
             if (videos) groups.add(group(tSrc, null, amEnable, style(c, "styleApple", "appleEnabled"), appleShape, appleQuality, amClear));
             else groups.add(group(tSrc, null, amEnable, appleShape, appleQuality, amClear));
         } else {
@@ -119,7 +124,7 @@ final class Schema {
 
         // Sources tab: YouTube
         if (views) {
-            groups.add(group(tSrc, c.getString(R.string.schema_section_youtube), youtubeCard(c, dark, ytCached, ytOn)));
+            groups.add(group(tSrc, c.getString(R.string.schema_section_youtube), youtubeCard(c, dark, ytCached, ytBytes, ytOn)));
             if (videos) groups.add(group(tSrc, null, ytEnable, style(c, "styleYouTube", "ytEnabled"), ytQuality, ytScale, ytSync, ytClear));
             else groups.add(group(tSrc, null, ytEnable, ytQuality, ytScale, ytSync, ytClear));
         } else {
@@ -150,7 +155,14 @@ final class Schema {
         return out;
     }
 
-    private static Bundle spotifyCard(Context c, boolean dark, boolean loaded, int cached, boolean on) {
+    private static String fmtSize(long bytes) {
+        if (bytes < 1024L * 1024L) return (bytes / 1024L) + " KB";
+        double mb = bytes / (1024.0 * 1024.0);
+        if (mb < 1024.0) return String.format(Locale.US, "%.0f MB", mb);
+        return String.format(Locale.US, "%.2f GB", mb / 1024.0);
+    }
+
+    private static Bundle spotifyCard(Context c, boolean dark, boolean loaded, int cached, long bytes, boolean on) {
         boolean scoped = ScopeRequester.spotifyScoped();
         RemoteViews card = new RemoteViews(BuildConfig.APPLICATION_ID, R.layout.card_state);
         card.setTextViewText(R.id.title, c.getString(R.string.schema_spotify_hook));
@@ -158,10 +170,10 @@ final class Schema {
                 : !scoped ? R.string.schema_spotify_unhooked
                 : loaded ? R.string.schema_spotify_running
                 : R.string.schema_spotify_hooked;
-        card.setTextViewText(R.id.summary, c.getString(statusText) + "\n" + c.getString(R.string.schema_cache, cached));
+        card.setTextViewText(R.id.summary, c.getString(statusText) + "\n" + c.getString(R.string.schema_cache, cached, fmtSize(bytes)));
         card.setTextColor(R.id.title, dark ? 0xFFF2F2F2 : 0xFF000000);
         card.setTextColor(R.id.summary, dark ? 0xB3FFFFFF : 0x99000000);
-        card.setImageViewResource(R.id.icon, on && scoped && loaded ? R.drawable.ic_state_ok : R.drawable.ic_state_off);
+        card.setImageViewResource(R.id.icon, R.drawable.ic_state_spotify);
         if (!on) {
             card.setInt(R.id.icon, "setColorFilter", 0xFF8E8E93);
             card.setInt(R.id.card, "setBackgroundColor", 0x1A808080);
@@ -171,6 +183,7 @@ final class Schema {
             card.setInt(R.id.icon, "setColorFilter", 0xFFE0A100);
             card.setInt(R.id.card, "setBackgroundColor", 0x33E0A100);
         } else {
+            card.setInt(R.id.icon, "setColorFilter", 0xFFDC3545);
             card.setInt(R.id.card, "setBackgroundColor", 0x33DC3545);
         }
         Bundle b = item(c, "view", null, 0, 0);
@@ -179,26 +192,26 @@ final class Schema {
         return b;
     }
 
-    private static Bundle appleCard(Context c, boolean dark, int cached, boolean on) {
+    private static Bundle appleCard(Context c, boolean dark, int cached, long bytes, boolean on) {
         RemoteViews card = new RemoteViews(BuildConfig.APPLICATION_ID, R.layout.card_state);
         card.setTextViewText(R.id.title, c.getString(R.string.schema_section_apple));
         card.setTextViewText(R.id.summary, c.getString(on ? R.string.schema_apple_summary : R.string.schema_apple_off)
-                + "\n" + c.getString(R.string.schema_cache_apple, cached));
+                + "\n" + c.getString(R.string.schema_cache_apple, cached, fmtSize(bytes)));
         card.setTextColor(R.id.title, dark ? 0xFFF2F2F2 : 0xFF000000);
         card.setTextColor(R.id.summary, dark ? 0xB3FFFFFF : 0x99000000);
         card.setImageViewResource(R.id.icon, R.drawable.ic_state_apple);
-        if (!on) card.setInt(R.id.icon, "setColorFilter", 0xFF8E8E93);
-        card.setInt(R.id.card, "setBackgroundColor", on ? 0x40FA2D48 : 0x1A808080);
+        card.setInt(R.id.icon, "setColorFilter", on ? 0xFFD946EF : 0xFF8E8E93);
+        card.setInt(R.id.card, "setBackgroundColor", on ? 0x38D946EF : 0x1A808080);
         Bundle b = item(c, "view", null, 0, 0);
         b.putParcelable("views", card);
         return b;
     }
 
-    private static Bundle youtubeCard(Context c, boolean dark, int cached, boolean on) {
+    private static Bundle youtubeCard(Context c, boolean dark, int cached, long bytes, boolean on) {
         RemoteViews card = new RemoteViews(BuildConfig.APPLICATION_ID, R.layout.card_state);
         card.setTextViewText(R.id.title, c.getString(R.string.schema_yt_title));
         card.setTextViewText(R.id.summary, c.getString(on ? R.string.schema_yt_active : R.string.schema_yt_off)
-                + "\n" + c.getString(R.string.schema_cache_yt, cached));
+                + "\n" + c.getString(R.string.schema_cache_yt, cached, fmtSize(bytes)));
         card.setTextColor(R.id.title, dark ? 0xFFF2F2F2 : 0xFF000000);
         card.setTextColor(R.id.summary, dark ? 0xB3FFFFFF : 0x99000000);
         card.setImageViewResource(R.id.icon, R.drawable.ic_state_youtube);

@@ -35,6 +35,14 @@ final class CanvasCache {
         return files == null ? 0 : files.length;
     }
 
+    static long totalBytes(Context c) {
+        File[] files = dir(c).listFiles((d, n) -> n.endsWith(".mp4"));
+        if (files == null) return 0L;
+        long total = 0L;
+        for (File f : files) total += f.length();
+        return total;
+    }
+
     static void touch(File f) {
         if (f != null && f.isFile() && System.currentTimeMillis() - f.lastModified() > 60_000L) {
             try { f.setLastModified(System.currentTimeMillis()); } catch (Exception ignored) { }

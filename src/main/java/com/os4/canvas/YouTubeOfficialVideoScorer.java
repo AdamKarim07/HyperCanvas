@@ -533,6 +533,12 @@ final class YouTubeOfficialVideoScorer {
         return f.height + "p";
     }
 
+    static boolean matchesQuality(int itag, int quality) {
+        if (quality == QUALITY_LIGHT) return ITAGS_480.contains(itag);
+        if (quality == QUALITY_BEST) return ITAGS_1080.contains(itag);
+        return ITAGS_720.contains(itag);
+    }
+
     private static boolean isRes1080(StreamFormat f) {
         return f.height == 1080 || (f.width >= 1880 && f.width <= 1960) || ITAGS_1080.contains(f.itag);
     }

@@ -667,6 +667,28 @@ final class YouTubeCanvasCache {
         }
     }
 
+    static long totalBytes(Context context) {
+        if (context == null) return 0L;
+        File[] files = dir(context).listFiles((d, name) -> name.endsWith(".webm") || name.endsWith(".mp4"));
+        if (files == null) return 0L;
+        long total = 0L;
+        for (File f : files) total += f.length();
+        return total;
+    }
+
+    static synchronized void deleteOtherQualities(Context context, String videoId, String keepCacheKey) {
+        if (context == null || videoId == null || videoId.isEmpty()) return;
+        String prefix = videoId + "_";
+        File[] files = dir(context).listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            String n = f.getName();
+            if (n.startsWith(prefix) && !n.equals(keepCacheKey) && (n.endsWith(".webm") || n.endsWith(".mp4"))) {
+                f.delete();
+            }
+        }
+    }
+
     private static void purgeStaleTemps(File parent, long keepToken) {
         if (parent == null || !parent.isDirectory()) return;
         String keep = "." + keepToken + ".";

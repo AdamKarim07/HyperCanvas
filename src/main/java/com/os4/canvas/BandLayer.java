@@ -24,7 +24,9 @@ final class BandLayer extends FrameLayout {
     private final Rect rect = new Rect();
     private int[] band;
     private boolean tall;
-    private int feather;
+    private boolean fitWidth;
+    private int vidW, vidH;
+    private int feather, effFeather;
     private Bitmap frame;
 
     BandLayer(Context context) {
@@ -36,14 +38,29 @@ final class BandLayer extends FrameLayout {
      * (a Canvas) has picture to spare, so it reaches half a feather higher and a feather lower;
      * higher than that it stood behind the clock.
      */
-    void place(int[] next, boolean tallVideo) {
-        if (tallVideo == tall && java.util.Arrays.equals(next, band)) return;
+    boolean isBandActive() { return band != null; }
+
+    void place(int[] next, boolean tallVideo, boolean fullWidth, int videoW, int videoH) {
+        if (tallVideo == tall && fullWidth == fitWidth && videoW == vidW && videoH == vidH
+                && java.util.Arrays.equals(next, band)) return;
         band = next;
         tall = tallVideo;
+        fitWidth = fullWidth;
+        vidW = videoW;
+        vidH = videoH;
         feather = next == null ? 0 : next[3];
+        effFeather = feather;
         if (next != null) {
-            int extra = tallVideo ? feather : 0;
-            rect.set(next[0], next[1] - extra / 2, next[0] + next[2], next[1] + next[2] + extra);
+            int side = next[2];
+            if (fullWidth && videoW > 0 && videoH > 0) {
+                int h = Math.max(feather + 32, Math.round(side * (float) videoH / (float) videoW));
+                int topY = next[1] + (side - h) / 2;
+                effFeather = Math.min(feather, h / 4);
+                rect.set(next[0], topY, next[0] + side, topY + h);
+            } else {
+                int extra = tallVideo ? feather : 0;
+                rect.set(next[0], next[1] - extra / 2, next[0] + side, next[1] + side + extra);
+            }
         }
         shade();
         requestLayout();
@@ -94,9 +111,10 @@ final class BandLayer extends FrameLayout {
         Matrix fill = new Matrix();
         fill.setScale(w / (float) frame.getWidth(), h / (float) frame.getHeight());
         picture.setLocalMatrix(fill);
-        top.setShader(new ComposeShader(picture, new LinearGradient(0, rect.top, 0, rect.top + feather,
+        int f = Math.max(1, effFeather);
+        top.setShader(new ComposeShader(picture, new LinearGradient(0, rect.top, 0, rect.top + f,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP), PorterDuff.Mode.DST_IN));
-        bottom.setShader(new ComposeShader(picture, new LinearGradient(0, rect.bottom - feather, 0, rect.bottom,
+        bottom.setShader(new ComposeShader(picture, new LinearGradient(0, rect.bottom - f, 0, rect.bottom,
                 0x00000000, 0xFF000000, Shader.TileMode.CLAMP), PorterDuff.Mode.DST_IN));
     }
 
@@ -123,7 +141,8 @@ final class BandLayer extends FrameLayout {
         if (band == null || frame == null) { super.dispatchDraw(canvas); return; }
         canvas.drawBitmap(frame, null, new Rect(0, 0, getWidth(), getHeight()), stretch);
         super.dispatchDraw(canvas);
-        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + feather, top);
-        canvas.drawRect(rect.left, rect.bottom - feather, rect.right, rect.bottom, bottom);
+        int f = Math.max(1, effFeather);
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + f, top);
+        canvas.drawRect(rect.left, rect.bottom - f, rect.right, rect.bottom, bottom);
     }
 }

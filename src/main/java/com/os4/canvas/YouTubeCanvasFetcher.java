@@ -56,6 +56,7 @@ final class YouTubeCanvasFetcher {
     private static final Map<String, Long> retryAfterMs = new ConcurrentHashMap<>();
     private static final Map<String, Long> sbRetryAfterMs = new ConcurrentHashMap<>();
     private static final Set<String> sbInFlight = ConcurrentHashMap.newKeySet();
+    private static final Set<String> qualityChecked = ConcurrentHashMap.newKeySet();
     private static final SecureRandom rng = new SecureRandom();
 
     private static String activeDesiredKey = "";
@@ -282,10 +283,18 @@ final class YouTubeCanvasFetcher {
     }
 
     static String findCachedKey(Context context, String title, String artist) {
+        return findCachedKey(context, title, artist, YouTubeOfficialVideoScorer.QUALITY_BALANCED);
+    }
+
+    static String findCachedKey(Context context, String title, String artist, int quality) {
         String key = trackKey(title, artist);
         if (key.isEmpty()) return "";
         YouTubeLookupStore.Entry e = YouTubeLookupStore.get(context, key);
         if (!YouTubeLookupStore.isValidPositive(e) || e.cacheKey.isEmpty()) return "";
+        if (!YouTubeOfficialVideoScorer.matchesQuality(e.itag, quality)
+                && !qualityChecked.contains(e.videoId + "|" + quality)) {
+            return "";
+        }
         File f = YouTubeCanvasCache.file(context, e.cacheKey);
         return (f != null && f.isFile() && f.length() > 0L) ? e.cacheKey : "";
     }
@@ -406,7 +415,9 @@ final class YouTubeCanvasFetcher {
         if (YouTubeLookupStore.isValidNegative(existing)) return;
 
         if (YouTubeLookupStore.isValidPositive(existing)) {
-            if (!existing.cacheKey.isEmpty()) {
+            boolean qualityOk = YouTubeOfficialVideoScorer.matchesQuality(existing.itag, quality)
+                    || qualityChecked.contains(existing.videoId + "|" + quality);
+            if (qualityOk && !existing.cacheKey.isEmpty()) {
                 File f = YouTubeCanvasCache.file(ctx, existing.cacheKey);
                 if (f != null && f.isFile() && f.length() > 0L) {
                     YouTubeCanvasCache.touch(f);
@@ -728,6 +739,8 @@ final class YouTubeCanvasFetcher {
             }
 
             if (dr.ok) {
+                YouTubeCanvasCache.deleteOtherQualities(ctx, videoId, cacheKey);
+                qualityChecked.add(videoId + "|" + quality);
                 long finalDur = dr.origDurMs > 0L ? dr.origDurMs : durMs;
                 YouTubeLookupStore.putHit(ctx, key, videoId, cacheKey, fmt.itag, fmt.label(),
                         author, verifiedTitle, skipsEncoded, dr.keptRanges, finalDur, sb.conclusive);

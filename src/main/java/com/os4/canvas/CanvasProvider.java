@@ -117,9 +117,9 @@ public final class CanvasProvider extends ContentProvider {
                     data == null ? null : data.getString("locale"),
                     data != null && data.getBoolean("dark"),
                     spotifyLoaded(),
-                    CanvasCache.count(ctx),
-                    AppleCanvasCache.count(ctx),
-                    YouTubeCanvasCache.count(ctx),
+                    CanvasCache.count(ctx), CanvasCache.totalBytes(ctx),
+                    AppleCanvasCache.count(ctx), AppleCanvasCache.totalBytes(ctx),
+                    YouTubeCanvasCache.count(ctx), YouTubeCanvasCache.totalBytes(ctx),
                     prefs.getBoolean("spotifyEnabled", true),
                     prefs.getBoolean("appleEnabled", true),
                     prefs.getBoolean("ytEnabled", true));
@@ -175,8 +175,9 @@ public final class CanvasProvider extends ContentProvider {
                     .putInt("canvasSource", Math.max(0, Math.min(2, data.getInt("canvasSource", prefs.getInt("canvasSource", 0)))))
                     .putInt("appleShape", Math.max(0, Math.min(2, data.getInt("appleShape", prefs.getInt("appleShape", 0)))))
                     .putInt("appleQuality", Math.max(0, Math.min(2, data.getInt("appleQuality", prefs.getInt("appleQuality", 1)))))
+                    .putInt("spotifyScale", data.getInt("spotifyScale", prefs.getInt("spotifyScale", 0)) == 1 ? 1 : 0)
                     .putInt("ytQuality", Math.max(0, Math.min(2, data.getInt("ytQuality", prefs.getInt("ytQuality", 1)))))
-                    .putInt("ytScale", data.getInt("ytScale", prefs.getInt("ytScale", 0)) == 1 ? 1 : 0)
+                    .putInt("ytScale", Math.max(0, Math.min(2, data.getInt("ytScale", prefs.getInt("ytScale", 0)))))
                     .apply();
             }
             if (enabled()) { grantBridgeVisibility(ctx); ScopeRequester.request(); }
@@ -257,8 +258,9 @@ public final class CanvasProvider extends ContentProvider {
         int order = Math.max(0, Math.min(2, prefs.getInt("canvasSource", 0)));
         int shape = Math.max(0, Math.min(2, prefs.getInt("appleShape", 0)));
         int qual = Math.max(0, Math.min(2, prefs.getInt("appleQuality", 1)));
+        int spScale = prefs.getInt("spotifyScale", 0) == 1 ? 1 : 0;
         int ytQual = Math.max(0, Math.min(2, prefs.getInt("ytQuality", 1)));
-        int ytScale = prefs.getInt("ytScale", 0) == 1 ? 1 : 0;
+        int ytScale = Math.max(0, Math.min(2, prefs.getInt("ytScale", 0)));
         boolean spOn = prefs.getBoolean("spotifyEnabled", true);
         boolean spBlock = prefs.getBoolean("spotifyBlockInApp", true);
         boolean spPrefetch = prefs.getBoolean("spotifyPrefetch", false);
@@ -268,6 +270,9 @@ public final class CanvasProvider extends ContentProvider {
         int spC = CanvasCache.count(ctx);
         int amC = AppleCanvasCache.count(ctx);
         int ytC = YouTubeCanvasCache.count(ctx);
+        long spMb = CanvasCache.totalBytes(ctx) / (1024L * 1024L);
+        long amMb = AppleCanvasCache.totalBytes(ctx) / (1024L * 1024L);
+        long ytMb = YouTubeCanvasCache.totalBytes(ctx) / (1024L * 1024L);
 
         out.putBoolean("installed", true);
         out.putBoolean("hostBlocked", prefs.getBoolean("hostBlocked", false));
@@ -291,6 +296,7 @@ public final class CanvasProvider extends ContentProvider {
         out.putInt("canvasSource", order);
         out.putInt("appleShape", shape);
         out.putInt("appleQuality", qual);
+        out.putInt("spotifyScale", spScale);
         out.putInt("ytQuality", ytQual);
         out.putInt("ytScale", ytScale);
         out.putLong("setupGeneration", prefs.getLong("setupGeneration", 0L));
@@ -308,7 +314,7 @@ public final class CanvasProvider extends ContentProvider {
             out.putBoolean("frameworkConnected", ScopeRequester.connected());
             out.putBoolean("scopesGranted", granted);
             out.putBoolean("spotifyScoped", spScope);
-            out.putString("viewState", spScope + "/" + spotifyLoaded() + "/" + spOn + "/" + amOn + "/" + ytOn + "/" + spC + "/" + amC + "/" + ytC + "/" + order);
+            out.putString("viewState", spScope + "/" + spotifyLoaded() + "/" + spOn + "/" + amOn + "/" + ytOn + "/" + spC + ":" + spMb + "/" + amC + ":" + amMb + "/" + ytC + ":" + ytMb + "/" + order);
             out.putBoolean("setupReady", granted && sysOk && prefs.getInt("setupVersion", 0) == BuildConfig.VERSION_CODE);
             out.putLong("setupStartedAt", prefs.getLong("setupStartedAt", 0L));
             out.putString("scopeState", ScopeRequester.state());
@@ -392,7 +398,7 @@ public final class CanvasProvider extends ContentProvider {
     }
 
     private boolean resolveYt(Context c, String t, String a, long dur, int ytQual, boolean ytSync, Bundle out) {
-        String k = YouTubeCanvasFetcher.findCachedKey(c, t, a);
+        String k = YouTubeCanvasFetcher.findCachedKey(c, t, a, ytQual);
         if (!k.isEmpty()) {
             YouTubeCanvasFetcher.cancelIfDifferent(t, a);
             out.putString("url", URI + "/yt/" + k);

@@ -64,6 +64,15 @@ final class AppleCanvasCache {
         return files == null ? 0 : files.length;
     }
 
+    static long totalBytes(Context context) {
+        if (context == null) return 0L;
+        File[] files = dir(context).listFiles((d, name) -> name.endsWith(".mp4"));
+        if (files == null) return 0L;
+        long total = 0L;
+        for (File f : files) total += f.length();
+        return total;
+    }
+
     static void touch(File file) {
         if (file != null && file.isFile()) {
             try { file.setLastModified(System.currentTimeMillis()); } catch (Exception ignored) { }
