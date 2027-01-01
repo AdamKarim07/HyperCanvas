@@ -44,7 +44,7 @@ final class Schema {
 
         // Spotify controls
         Bundle spEnable = item(c, "switch", "spotifyEnabled", R.string.schema_spotify_enable, R.string.schema_spotify_enable_summary, "enabled");
-        Bundle spBlock = item(c, "switch", "spotifyBlockInApp", R.string.schema_spotify_block_inapp, R.string.schema_spotify_block_inapp_summary, "enabled", "spotifyEnabled");
+        Bundle spBlock = item(c, "switch", "spotifyBlockInApp", R.string.schema_spotify_block_inapp, R.string.schema_spotify_block_inapp_summary, "enabled");
         Bundle spPrefetch = item(c, "switch", "spotifyPrefetch", R.string.schema_spotify_prefetch, R.string.schema_spotify_prefetch_summary, "enabled", "spotifyEnabled");
         Bundle spClear = action(c, "clearSpotifyCache", R.string.schema_spotify_clear, R.string.schema_spotify_clear_summary, "enabled");
 

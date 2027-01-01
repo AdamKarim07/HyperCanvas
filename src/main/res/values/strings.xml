@@ -26,7 +26,7 @@
     <string name="schema_spotify_enable">Enable Spotify Canvas</string>
     <string name="schema_spotify_enable_summary">Use looping Canvas videos intercepted from Spotify.</string>
     <string name="schema_spotify_block_inapp">Block in-app Spotify Canvas</string>
-    <string name="schema_spotify_block_inapp_summary">Strip Canvas inside Spotify so each video downloads once in HyperCanvas.</string>
+    <string name="schema_spotify_block_inapp_summary">Strip Canvas inside Spotify to prevent in-app downloads, even when Spotify Canvas is off.</string>
     <string name="schema_spotify_prefetch">Prefetch next &amp; previous track</string>
     <string name="schema_spotify_prefetch_summary">Off by default to save mobile data; only downloads the playing track.</string>
     <string name="schema_spotify_clear">Clear Spotify cache</string>

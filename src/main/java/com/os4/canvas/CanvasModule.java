@@ -115,7 +115,7 @@ public final class CanvasModule extends XposedModule {
     }
 
     private boolean shouldStripInApp() {
-        return !suspended && hcEnabled && spotifyEnabled && blockInApp;
+        return !suspended && hcEnabled && blockInApp;
     }
 
     private synchronized void initialize(Application app, String pkg) {
@@ -213,7 +213,7 @@ public final class CanvasModule extends XposedModule {
                     Object rawUrl = ((Map<?, ?>) metadata).get("canvas.url");
                     if (!track.isEmpty() && rawUrl instanceof String && CanvasPolicy.video((String) rawUrl)) {
                         String url = (String) rawUrl;
-                        if (context != null) worker.execute(() -> publish(track, url));
+                        if (context != null && spotifyEnabled) worker.execute(() -> publish(track, url));
                         if (metadataSamples++ < 8) trace("Native track Canvas received for " + track);
                     }
                     if (shouldStripInApp()) stripped = stripSpotifyCanvasMetadata(metaType, metadata);
@@ -278,7 +278,7 @@ public final class CanvasModule extends XposedModule {
         String[] found = CanvasPolicy.canvas(message, strip);
         if (found == null) return;
         if (parsedSamples++ < 8) trace((strip ? "Captured & stripped " : "Parsed ") + "Canvas for " + found[0]);
-        worker.execute(() -> publish(found[0], found[1]));
+        if (spotifyEnabled) worker.execute(() -> publish(found[0], found[1]));
     }
 
     private void publish(String track, String url) {
