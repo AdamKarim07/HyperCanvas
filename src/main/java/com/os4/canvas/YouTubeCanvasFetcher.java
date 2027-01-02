@@ -60,6 +60,7 @@ final class YouTubeCanvasFetcher {
     private static final SecureRandom rng = new SecureRandom();
 
     private static String activeDesiredKey = "";
+    private static int activeDesiredQuality = -1;
     private static long activeToken = -1L;
     private static String cachedVisitorData = "";
     private static long cachedVisitorAtMs = 0L;
@@ -357,10 +358,20 @@ final class YouTubeCanvasFetcher {
         return YouTubeLookupStore.isValidNegative(YouTubeLookupStore.get(context, key));
     }
 
+    static synchronized void onCacheCleared() {
+        activeDesiredKey = "";
+        activeDesiredQuality = -1;
+        activeToken = -1L;
+        qualityChecked.clear();
+        retryAfterMs.clear();
+        sbRetryAfterMs.clear();
+    }
+
     static synchronized void cancelIfDifferent(String title, String artist) {
         String key = trackKey(title, artist);
         if (key.isEmpty() || key.equals(activeDesiredKey)) return;
         activeDesiredKey = key;
+        activeDesiredQuality = -1;
         activeToken = -1L;
         YouTubeCanvasCache.cancelPending();
     }
@@ -372,17 +383,19 @@ final class YouTubeCanvasFetcher {
     static void resolveAsync(Context context, String title, String artist, long durationMs, int quality, boolean ytSync) {
         final String key = trackKey(title, artist);
         if (context == null || key.isEmpty()) return;
+        final String retryKey = key + "|" + quality;
         final long token;
         synchronized (YouTubeCanvasFetcher.class) {
-            boolean changed = !key.equals(activeDesiredKey);
+            boolean changed = !key.equals(activeDesiredKey) || quality != activeDesiredQuality;
             if (changed) {
                 activeDesiredKey = key;
+                activeDesiredQuality = quality;
                 activeToken = -1L;
                 YouTubeCanvasCache.cancelPending();
             }
             token = YouTubeCanvasCache.currentGeneration();
             if (!changed && activeToken == token) return;
-            Long until = retryAfterMs.get(key);
+            Long until = retryAfterMs.get(retryKey);
             if (until != null && System.currentTimeMillis() < until) return;
             activeToken = token;
         }
@@ -396,7 +409,7 @@ final class YouTubeCanvasFetcher {
                             durationMs > 0L ? (int) (durationMs / 1000L) : -1, token, quality, ytSync);
                 } catch (Throwable t) {
                     if (token == YouTubeCanvasCache.currentGeneration()) {
-                        retryAfterMs.put(key, System.currentTimeMillis() + RETRY_BACKOFF_MS);
+                        retryAfterMs.put(retryKey, System.currentTimeMillis() + RETRY_BACKOFF_MS);
                         log(appCtx, "ERR " + artist + " - " + title + " :: " + t.getClass().getSimpleName() + ": " + t.getMessage());
                     }
                 } finally {
@@ -598,7 +611,7 @@ final class YouTubeCanvasFetcher {
                 }
                 return FormatBundle.unplayable(status + ": " + reason);
             } else {
-                retryAfterMs.put(key, System.currentTimeMillis() + RETRY_BACKOFF_MS);
+                retryAfterMs.put(key + "|" + quality, System.currentTimeMillis() + RETRY_BACKOFF_MS);
                 invalidateVisitorData();
                 log(ctx, "TEMP(player_" + status + ") " + videoId + " :: " + reason);
                 return FormatBundle.tempError(status + ": " + reason);
@@ -690,7 +703,7 @@ final class YouTubeCanvasFetcher {
         }
         List<YouTubeOfficialVideoScorer.StreamFormat> ranked = bundle.ranked;
         if (ranked.isEmpty()) {
-            retryAfterMs.put(key, System.currentTimeMillis() + RETRY_BACKOFF_MS);
+            retryAfterMs.put(key + "|" + quality, System.currentTimeMillis() + RETRY_BACKOFF_MS);
             attempt.finish(ctx, "TEMP_NO_STREAM", "all_filtered_or_av1");
             log(ctx, "TEMP(no_non_av1_stream) " + videoId);
             return 0;
@@ -740,11 +753,12 @@ final class YouTubeCanvasFetcher {
 
             if (dr.ok) {
                 YouTubeCanvasCache.deleteOtherQualities(ctx, videoId, cacheKey);
+                for (int q = 0; q <= 2; q++) qualityChecked.remove(videoId + "|" + q);
                 qualityChecked.add(videoId + "|" + quality);
                 long finalDur = dr.origDurMs > 0L ? dr.origDurMs : durMs;
                 YouTubeLookupStore.putHit(ctx, key, videoId, cacheKey, fmt.itag, fmt.label(),
                         author, verifiedTitle, skipsEncoded, dr.keptRanges, finalDur, sb.conclusive);
-                retryAfterMs.remove(key);
+                retryAfterMs.remove(key + "|" + quality);
                 boolean trimmed = dr.keptRanges != null && !dr.keptRanges.isEmpty();
                 attempt.setStream(fmt.label(), fmt.width, fmt.height, dr.bytes, dr.elapsedMs,
                         trimmed, skipsEncoded, dr.detail);
@@ -786,7 +800,7 @@ final class YouTubeCanvasFetcher {
             }
             if (!dr.permanentHttpFail) break;
         }
-        retryAfterMs.put(key, System.currentTimeMillis() + RETRY_BACKOFF_MS);
+        retryAfterMs.put(key + "|" + quality, System.currentTimeMillis() + RETRY_BACKOFF_MS);
         attempt.finish(ctx, "DL_FAIL", lastDetail + (refreshNote.isEmpty() ? "" : ";" + refreshNote));
         return 0;
     }

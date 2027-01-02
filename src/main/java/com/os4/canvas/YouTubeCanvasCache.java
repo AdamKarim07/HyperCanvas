@@ -374,6 +374,7 @@ final class YouTubeCanvasCache {
 
         try {
             target.getParentFile().mkdirs();
+            purgeStaleTemps(target.getParentFile(), token);
             if (expectedLen <= 0L) {
                 diag.mode = "FullGET";
                 offset = downloadWhole(streamUrl, userAgent, tmp, active, expired, token, diag);
@@ -703,12 +704,15 @@ final class YouTubeCanvasCache {
         }
     }
 
-    static synchronized void clear(Context context) {
-        cancelPending();
-        if (context == null) return;
-        File[] files = dir(context).listFiles();
-        if (files != null) for (File f : files) f.delete();
-        YouTubeLookupStore.clear(context);
+    static void clear(Context context) {
+        synchronized (YouTubeCanvasCache.class) {
+            cancelPending();
+            if (context == null) return;
+            File[] files = dir(context).listFiles();
+            if (files != null) for (File f : files) f.delete();
+            YouTubeLookupStore.clear(context);
+        }
+        YouTubeCanvasFetcher.onCacheCleared();
         context.getContentResolver().notifyChange(CanvasProvider.URI, null);
     }
 

@@ -94,6 +94,7 @@ final class BandLayer extends FrameLayout {
     private final Paint bottom = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint stretch = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect rect = new Rect();
+    private final Rect fullRect = new Rect();
     private int[] band;
     private boolean tall;
     private boolean fitWidth;
@@ -201,7 +202,7 @@ final class BandLayer extends FrameLayout {
         effFeather = feather;
         if (next != null) {
             int side = next[2];
-            if (fullWidth && videoW > 0 && videoH > 0) {
+            if (fullWidth && videoW > videoH && videoH > 0) {
                 int h = Math.max(feather + 32, Math.round(side * (float) videoH / (float) videoW));
                 int topY = next[1] + (side - h) / 2;
                 effFeather = Math.min(feather, h / 4);
@@ -249,7 +250,7 @@ final class BandLayer extends FrameLayout {
         }
         small.setPixels(pixels, 0, w, 0, 0, w, h);
         Bitmap nextFrame = Bitmap.createScaledBitmap(small, w * 5, h * 5, true);
-        if (frame == null || !agslReady || mode != MODE_FLUID) {
+        if (frame == null || !agslReady || mode != MODE_FLUID || !shouldAnimate()) {
             frame = nextFrame;
             frameNext = null;
             mixStartMs = 0L;
@@ -318,7 +319,7 @@ final class BandLayer extends FrameLayout {
         Matrix fill = new Matrix();
         fill.setScale(w / (float) frame.getWidth(), h / (float) frame.getHeight());
         picture.setLocalMatrix(fill);
-        bgPaint.setShader(null);
+        bgPaint.setShader(picture);
         top.setShader(new ComposeShader(picture, new LinearGradient(0, rect.top, 0, rect.top + f,
                 0xFF000000, 0x00000000, Shader.TileMode.CLAMP), PorterDuff.Mode.DST_IN));
         bottom.setShader(new ComposeShader(picture, new LinearGradient(0, rect.bottom - f, 0, rect.bottom,
@@ -406,12 +407,13 @@ final class BandLayer extends FrameLayout {
 
     @Override protected void dispatchDraw(Canvas canvas) {
         if (band == null || frame == null || mode == MODE_OFF) { super.dispatchDraw(canvas); return; }
-        if (mode == MODE_FLUID && agslReady && bgPaint.getShader() != null) {
+        if (bgPaint.getShader() != null) {
             int w = getWidth(), h = getHeight();
             if (rect.top > 0) canvas.drawRect(0, 0, w, Math.min(h, rect.top + 1), bgPaint);
             if (rect.bottom < h) canvas.drawRect(0, Math.max(0, rect.bottom - 1), w, h, bgPaint);
         } else {
-            canvas.drawBitmap(frame, null, new Rect(0, 0, getWidth(), getHeight()), stretch);
+            fullRect.set(0, 0, getWidth(), getHeight());
+            canvas.drawBitmap(frame, null, fullRect, stretch);
         }
         super.dispatchDraw(canvas);
         int f = Math.max(1, effFeather);

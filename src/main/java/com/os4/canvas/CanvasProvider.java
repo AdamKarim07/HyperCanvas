@@ -169,9 +169,9 @@ public final class CanvasProvider extends ContentProvider {
                     .putInt("styleSpotify", data.getInt("styleSpotify", prefs.getInt("styleSpotify", 0)) == 1 ? 1 : 0)
                     .putInt("styleApple", data.getInt("styleApple", prefs.getInt("styleApple", 0)) == 1 ? 1 : 0)
                     .putInt("styleYouTube", data.getInt("styleYouTube", prefs.getInt("styleYouTube", 0)) == 1 ? 1 : 0)
-                    .putInt("dim", Math.max(0, Math.min(80, data.getInt("dim", 35))))
-                    .putInt("blur", Math.max(0, Math.min(40, data.getInt("blur", 18))))
-                    .putInt("coverDim", Math.max(0, Math.min(80, data.getInt("coverDim", 45))))
+                    .putInt("dim", Math.max(0, Math.min(80, data.getInt("dim", prefs.getInt("dim", 35)))))
+                    .putInt("blur", Math.max(0, Math.min(40, data.getInt("blur", prefs.getInt("blur", 18)))))
+                    .putInt("coverDim", Math.max(0, Math.min(80, data.getInt("coverDim", prefs.getInt("coverDim", 45)))))
                     .putInt("canvasSource", Math.max(0, Math.min(2, data.getInt("canvasSource", prefs.getInt("canvasSource", 0)))))
                     .putInt("appleShape", Math.max(0, Math.min(2, data.getInt("appleShape", prefs.getInt("appleShape", 0)))))
                     .putInt("appleQuality", Math.max(0, Math.min(2, data.getInt("appleQuality", prefs.getInt("appleQuality", 1)))))
@@ -269,12 +269,6 @@ public final class CanvasProvider extends ContentProvider {
         boolean amOn = prefs.getBoolean("appleEnabled", true);
         boolean ytOn = prefs.getBoolean("ytEnabled", true);
         boolean ytSync = prefs.getBoolean("ytSync", true);
-        int spC = CanvasCache.count(ctx);
-        int amC = AppleCanvasCache.count(ctx);
-        int ytC = YouTubeCanvasCache.count(ctx);
-        long spMb = CanvasCache.totalBytes(ctx) / (1024L * 1024L);
-        long amMb = AppleCanvasCache.totalBytes(ctx) / (1024L * 1024L);
-        long ytMb = YouTubeCanvasCache.totalBytes(ctx) / (1024L * 1024L);
 
         out.putBoolean("installed", true);
         out.putBoolean("hostBlocked", prefs.getBoolean("hostBlocked", false));
@@ -317,7 +311,16 @@ public final class CanvasProvider extends ContentProvider {
             out.putBoolean("frameworkConnected", ScopeRequester.connected());
             out.putBoolean("scopesGranted", granted);
             out.putBoolean("spotifyScoped", spScope);
+            int spC = CanvasCache.count(ctx);
+            int amC = AppleCanvasCache.count(ctx);
+            int ytC = YouTubeCanvasCache.count(ctx);
+            long spMb = CanvasCache.totalBytes(ctx) / (1024L * 1024L);
+            long amMb = AppleCanvasCache.totalBytes(ctx) / (1024L * 1024L);
+            long ytMb = YouTubeCanvasCache.totalBytes(ctx) / (1024L * 1024L);
             out.putString("viewState", spScope + "/" + spotifyLoaded() + "/" + spOn + "/" + amOn + "/" + ytOn + "/" + spC + ":" + spMb + "/" + amC + ":" + amMb + "/" + ytC + ":" + ytMb + "/" + order);
+            out.putInt("count", spC);
+            out.putInt("appleCount", amC);
+            out.putInt("ytCount", ytC);
             out.putBoolean("setupReady", granted && sysOk && prefs.getInt("setupVersion", 0) == BuildConfig.VERSION_CODE);
             out.putLong("setupStartedAt", prefs.getLong("setupStartedAt", 0L));
             out.putString("scopeState", ScopeRequester.state());
@@ -326,9 +329,6 @@ public final class CanvasProvider extends ContentProvider {
         out.putLong("spotifySeen", prefs.getLong("spotifySeen", 0));
         out.putLong("systemSeen", prefs.getLong("systemSeen", 0));
         out.putString("lastTrack", prefs.getString("lastTrack", ""));
-        out.putInt("count", spC);
-        out.putInt("appleCount", amC);
-        out.putInt("ytCount", ytC);
 
         // Provider resolution for active track
         try {

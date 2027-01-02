@@ -497,7 +497,7 @@ final class CanvasBackground {
                     // taking the frozen frame out here left a null child in that walk and
                     // crashed SystemUI. It goes after this frame instead.
                     if (texture == created && thawPending) main.post(() -> { if (texture == created) finishThaw(); });
-                    if (texture == created && band != null && bandMode != BandLayer.MODE_OFF && (behindOf != generation || (behindRetries > 0 && SystemClock.uptimeMillis() >= behindRetryAt))) main.post(CanvasBackground::grabBehind);
+                    if (texture == created && layer != null && layer.isBandActive() && bandMode != BandLayer.MODE_OFF && (behindOf != generation || (behindRetries > 0 && SystemClock.uptimeMillis() >= behindRetryAt))) main.post(CanvasBackground::grabBehind);
                 }
             });
         }
@@ -571,7 +571,7 @@ final class CanvasBackground {
             try {
                 MediaPlayer created = new MediaPlayer(); player = created;
                 created.setSurface(next); created.setVolume(0f, 0f); created.setLooping(true);
-                final boolean isYtUrl = ytSyncEnabled && url.startsWith(CanvasProvider.URI + "/yt/");
+                final boolean isYtUrl = url.startsWith(CanvasProvider.URI + "/yt/");
                 final String ytCk = isYtUrl ? url.substring((CanvasProvider.URI + "/yt/").length()) : "";
                 if (isYtUrl) {
                     created.setOnSeekCompleteListener(p -> {
@@ -588,7 +588,7 @@ final class CanvasBackground {
                 }
                 created.setOnPreparedListener(p -> {
                     if (token != generation) return;
-                    if (isYtUrl) {
+                    if (isYtUrl && ytSyncEnabled) {
                         needsPostStartSync = true;
                         long spPos = currentSpotifyPosMs();
                         int dur = safeDuration(p);
@@ -617,7 +617,7 @@ final class CanvasBackground {
                                 firstFrame = true; host(true, false); effects();
                                 if (presentationVisible) fadeIn();
                             }
-                            if (isYtUrl) wake();
+                            if (isYtUrl && ytSyncEnabled) wake();
                         });
                     }
                     return false;
@@ -651,7 +651,7 @@ final class CanvasBackground {
     private static long behindRetryAt;
     /** Once a video, from its first frame, retrying up to 3x (every 1.5s) if the opening frame is dark. */
     private static void grabBehind() {
-        if (layer == null || band == null || !firstFrame
+        if (layer == null || !layer.isBandActive() || !firstFrame
                 || texture == null || !texture.isAvailable()) return;
         long now = SystemClock.uptimeMillis();
         if (behindRetryGen != generation) {
@@ -802,6 +802,7 @@ final class CanvasBackground {
                 // hiding at this answer flashed the video on every wake with the player in the pill.
                 if (presentationVisible && firstFrame && layer != null && layer != fadingLayer && layer.getAlpha() < 1f) fadeIn();
                 syncClockGlass();
+                if (layer != null) layer.setPaused(!wantedPlaying || !presentationVisible || bouncerVisible || frozenInAod);
                 worker.post(() -> {
                     try {
                         if (player == null || !firstFrame) return;
